@@ -1128,6 +1128,75 @@ INVALID_PAYMENT_METHOD`.
 - `404` `PAYMENT_METHOD_NOT_FOUND` — unknown id.
 - `409` `PAYMENT_METHOD_CODE_ALREADY_EXISTS` — (not applicable; code immutable).
 
+### Courier (Phase 09)
+
+Mounted from `src/modules/courier/courier.routes.js` (ADR-0017). The courier
+module wraps one `CourierShipment` per order with its own state machine
+(`docs/courier-state-machine.md`): `PENDING → ACTIVE → DELIVERED`, with
+`FAILED`/`CANCELLED`/`CANCELLATION_FAILED` off-shoots. All money is integer
+minor units; provider errors are never leaked to clients.
+
+#### `POST /api/v1/admin/orders/:orderId/courier/dispatch` — ADMIN/STAFF
+
+Dispatch a `CONFIRMED` order to the courier. Body: `note` (optional, max 500;
+unknown/operator keys → `400 INVALID_COURIER_REQUEST`). Creates the shipment
+(one per order) and submits it to the provider.
+
+- `201` — `data.shipment` (idempotent: re-dispatch while `ACTIVE`/
+  `CANCELLATION_FAILED` returns the existing shipment without a second provider
+  call).
+- `404` `ORDER_NOT_FOUND`; `409` `COURIER_DISPATCH_NOT_ALLOWED` (order not
+  `CONFIRMED`); `409` `COURIER_SHIPMENT_EXISTS` (terminal shipment already
+  exists); `400` `COURIER_PROVIDER_REJECTED`; `503` `COURIER_PROVIDER_UNAVAILABLE` /
+  `COURIER_PROVIDER_NOT_CONFIGURED`.
+- On provider rejection/error the shipment is recorded `FAILED` and is
+  retryable — no partial state.
+
+#### `POST /api/v1/admin/shipments/:shipmentId/retry` — ADMIN/STAFF
+
+Retry a `FAILED` dispatch. Body: `note` (optional). `200` with
+`data.shipment` (now `ACTIVE`). Errors: `404` `COURIER_SHIPMENT_NOT_FOUND`;
+`409` `COURIER_INVALID_STATE` (not `FAILED`); provider errors as above.
+
+#### `POST /api/v1/admin/shipments/:shipmentId/cancel` — ADMIN/STAFF
+
+Cancel a shipment. `PENDING`/`FAILED` cancel locally (provider never
+contacted); `ACTIVE`/`CANCELLATION_FAILED` cancel via the provider. `200` with
+`data.shipment`. Errors: `404`; `409` `COURIER_INVALID_STATE` (e.g. already
+`DELIVERED`); `409` `COURIER_CANCEL_REJECTED` (shipment marked
+`CANCELLATION_FAILED`, retryable).
+
+#### `GET /api/v1/admin/shipments` — ADMIN/STAFF
+
+List shipments. Query: `status` (one of `PENDING|ACTIVE|DELIVERED|CANCELLED|
+FAILED|CANCELLATION_FAILED`), `orderId`, `page`, `limit`. `200` with
+`data.shipments` + `data.pagination`. Errors: `400` `INVALID_COURIER_REQUEST`.
+
+#### `GET /api/v1/admin/shipments/:shipmentId` — ADMIN/STAFF
+
+Full shipment detail incl. `statusHistory`, `submission.lastError`, payload
+snapshot, `providerStatus`, `fees`, `cancel`, `dispatch`. `404`
+`COURIER_SHIPMENT_NOT_FOUND`.
+
+#### `GET /api/v1/orders/:orderId/tracking` — CUSTOMER (own order)
+
+Tracking for the caller's own order. Cross-customer reads resolve as
+`404 ORDER_NOT_FOUND` (never 403, no existence leak). `200` with
+`data.tracking` — `{ id, orderId, status, consignmentId, providerStatus,
+deliveryFeeMinorUnits, updatedAt }`, or `null` when the order has not been
+dispatched yet.
+
+#### `POST /api/v1/webhooks/pathao` — public (Pathao → Taqwa)
+
+Pathao posts delivery events (`consignment_id`, `merchant_order_id`,
+`order_status`/`event`, `order_status_updated_at`) with the registered secret
+in `X-Pathao-Signature`. Signature is verified constant-time and **fail-closed**
+(missing/empty secret ⇒ `401 COURIER_WEBHOOK_INVALID_SIGNATURE`). Shipments are
+matched by `consignmentId`, then `merchant_order_id` (order number). Unknown
+shipments are acknowledged (`200`) and ignored. Terminal provider statuses
+(`*delivered*`/`*cancelled*`) transition the shipment; other updates refresh
+the provider snapshot only.
+
 ## 7. Planned Endpoint Groups
 
 **Planned — to be finalized per module in their implementing phases.**
@@ -1141,7 +1210,7 @@ INVALID_PAYMENT_METHOD`.
 | Expenses | `/api/v1/admin/expenses*` | Phase XX |
 | Analytics | `/api/v1/admin/analytics*` | Phase XX |
 | Staff/admin management | `/api/v1/admin/users*` | Phase XX |
-| Courier | `/api/v1/admin/courier*`, `/api/v1/webhooks/courier*` | Phase XX |
+| Courier | `/api/v1/admin/orders/:orderId/courier/*`, `/api/v1/admin/shipments*`, `/api/v1/orders/:orderId/tracking`, `/api/v1/webhooks/pathao` | **Implemented (Phase 09)** — see the Courier section above |
 | Notifications | `/api/v1/admin/notifications*` | Phase XX |
 | Settings / audit logs | `/api/v1/admin/settings*`, `/api/v1/admin/audit-logs*` | Phase XX |
 

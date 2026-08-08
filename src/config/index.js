@@ -16,6 +16,26 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+const RECONCILE_INTERVAL_MIN_MS = 1000;
+const RECONCILE_INTERVAL_DEFAULT_MS = 15 * 60 * 1000;
+
+/**
+ * Parses COURIER_RECONCILE_INTERVAL_MS into a safe positive integer. Missing,
+ * non-integer, out-of-range, or below-the-floor values fall back to the
+ * default — a 0/negative/absurdly-small interval would create a busy
+ * reconciliation loop against the provider.
+ */
+function parseReconcileIntervalMs(value) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return RECONCILE_INTERVAL_DEFAULT_MS;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < RECONCILE_INTERVAL_MIN_MS) {
+    return RECONCILE_INTERVAL_DEFAULT_MS;
+  }
+  return parsed;
+}
+
 /**
  * Centralized configuration.
  *
@@ -76,11 +96,51 @@ const config = {
   },
 
   pathao: {
+    // Sandbox by default (development/test); production defaults to Hermes.
+    // Pathao's sandbox is publicly accessible with the documented demo
+    // credentials (see .env.example and docs/decisions/ADR-0017-courier-integration.md).
+    baseUrl:
+      process.env.PATHAO_BASE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://api-hermes.pathao.com'
+        : 'https://courier-api-sandbox.pathao.com'),
     clientId: process.env.PATHAO_CLIENT_ID || '',
     clientSecret: process.env.PATHAO_CLIENT_SECRET || '',
     username: process.env.PATHAO_USERNAME || '',
     password: process.env.PATHAO_PASSWORD || '',
     storeId: process.env.PATHAO_STORE_ID || '',
+    // Outbound HTTP timeout (ms) for token + courier API calls.
+    timeoutMs: Number.parseInt(process.env.PATHAO_TIMEOUT_MS, 10) || 15000,
+    // Shared secret for Pathao webhook signature verification
+    // (X-Pathao-Signature header). Empty disables webhook acceptance.
+    webhookSecret: process.env.PATHAO_WEBHOOK_SECRET || '',
+    // Fallback parcel weight in kg (Pathao requires 0.5–10). The order does
+    // not capture item weights yet; dispatch uses this single value.
+    defaultItemWeightKg: Number.parseFloat(process.env.PATHAO_DEFAULT_ITEM_WEIGHT_KG) || 0.5,
+  },
+
+  courier: {
+    // Provider selection: 'mock' (deterministic, no credentials — used by
+    // development and the test suite) or 'pathao'. Production MUST set
+    // COURIER_PROVIDER=pathao explicitly; running production on 'mock' emits a
+    // loud warning and validation rejects pathao without its credentials.
+    provider: process.env.COURIER_PROVIDER || 'mock',
+    // Best-effort courier dispatch immediately after an admin confirms an
+    // order (true) vs. explicit dispatch via POST /admin/orders/:id/courier/
+    // dispatch (false). Defaults to false so confirming never creates real
+    // courier orders implicitly.
+    autoDispatchOnConfirm:
+      (process.env.COURIER_AUTO_DISPATCH_ON_CONFIRM || 'false').toLowerCase() === 'true',
+    // Periodic reconciliation of ACTIVE shipments with the provider.
+    reconcileEnabled:
+      (process.env.COURIER_RECONCILE_ENABLED || 'false').toLowerCase() === 'true',
+    // Interval between reconciliation passes (ms). Invalid values (0, negative,
+    // NaN, non-integer, below the 1000 ms floor, out of safe-integer range)
+    // fall back to the 15-minute default.
+    reconcileIntervalMs: parseReconcileIntervalMs(process.env.COURIER_RECONCILE_INTERVAL_MS),
+    // A shipment is stale once it has not been checked for this long.
+    reconcileStaleAfterMs:
+      Number.parseInt(process.env.COURIER_RECONCILE_STALE_AFTER_MS, 10) || 5 * 60 * 1000,
   },
 
   email: {
@@ -99,6 +159,48 @@ function validate() {
   const missing = [];
   if (!config.db.uri) missing.push('MONGODB_URI');
   if (isProd && !config.auth.jwksUrl) missing.push('BETTER_AUTH_JWKS_URL');
+
+  if (config.courier.provider === 'pathao') {
+    const pathaoMissing = [];
+    if (!config.pathao.clientId) pathaoMissing.push('PATHAO_CLIENT_ID');
+    if (!config.pathao.clientSecret) pathaoMissing.push('PATHAO_CLIENT_SECRET');
+    if (!config.pathao.username) pathaoMissing.push('PATHAO_USERNAME');
+    if (!config.pathao.password) pathaoMissing.push('PATHAO_PASSWORD');
+    if (!config.pathao.storeId) pathaoMissing.push('PATHAO_STORE_ID');
+    if (pathaoMissing.length > 0) {
+      if (isProd) {
+        throw new Error(
+          `COURIER_PROVIDER=pathao requires: ${pathaoMissing.join(', ')}`
+        );
+      }
+      if (!isTest) {
+        console.warn(
+          `[config] COURIER_PROVIDER=pathao requires: ${pathaoMissing.join(', ')}. See .env.example.`
+        );
+      }
+    }
+  }
+  if (isProd && config.courier.provider === 'mock') {
+    console.warn(
+      '[config] COURIER_PROVIDER=mock is active in production. No real courier orders will be created.'
+    );
+  }
+
+  const rawInterval = process.env.COURIER_RECONCILE_INTERVAL_MS;
+  if (
+    !isTest &&
+    rawInterval !== undefined &&
+    rawInterval !== null &&
+    String(rawInterval).trim() !== ''
+  ) {
+    const parsed = Number.parseInt(rawInterval, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < RECONCILE_INTERVAL_MIN_MS) {
+      console.warn(
+        `[config] COURIER_RECONCILE_INTERVAL_MS must be a positive integer of at least ` +
+          `${RECONCILE_INTERVAL_MIN_MS}ms; falling back to ${RECONCILE_INTERVAL_DEFAULT_MS}ms.`
+      );
+    }
+  }
 
   if (missing.length > 0) {
     if (isProd) {

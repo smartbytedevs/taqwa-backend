@@ -16,7 +16,12 @@ const { ORDER_STATUSES, REACHABLE_ORDER_STATUSES } = require('./order.constants'
  * side effect for terminal transitions.
  */
 class AdminOrderService {
-  constructor({ orderRepository, orderService }) {
+  constructor({
+    orderRepository,
+    orderService,
+    courierService = null,
+    autoDispatchOnConfirm = false,
+  }) {
     if (!orderRepository || typeof orderRepository.findMany !== 'function') {
       throw new Error('AdminOrderService requires an orderRepository');
     }
@@ -25,6 +30,29 @@ class AdminOrderService {
     }
     this.orderRepository = orderRepository;
     this.orderService = orderService;
+    this.courierService = courierService;
+    this.autoDispatchOnConfirm = Boolean(autoDispatchOnConfirm);
+  }
+
+  /**
+   * Best-effort courier dispatch after confirmation. Enabled ONLY by
+   * COURIER_AUTO_DISPATCH_ON_CONFIRM=true. Provider failures must never roll
+   * back the confirmation — the shipment stays retryable via
+   * POST /admin/shipments/:id/retry.
+   */
+  async maybeAutoDispatch({ orderId, performedBy }) {
+    if (!this.autoDispatchOnConfirm || !this.courierService) {
+      return;
+    }
+    try {
+      await this.courierService.dispatchForOrder({
+        orderId,
+        performedBy,
+        note: 'Auto-dispatch after confirmation',
+      });
+    } catch (err) {
+      console.error('[courier] auto-dispatch failed', { orderId, error: err.message });
+    }
   }
 
   async listOrders({ status, customerId, page, limit }) {
@@ -100,6 +128,7 @@ class AdminOrderService {
       note,
       notAllowedError: this.orderService.confirmationNotAllowed(),
     });
+    await this.maybeAutoDispatch({ orderId, performedBy });
     return serializeAdminOrder(updated);
   }
 

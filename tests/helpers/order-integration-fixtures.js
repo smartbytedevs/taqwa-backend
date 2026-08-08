@@ -44,6 +44,10 @@ const {
   createMemoryPaymentRepository,
   createMemoryPaymentMethodRepository,
 } = require('./payment-stubs');
+const { CourierService } = require('../../src/modules/courier/courier.service');
+const { createCourierRouter } = require('../../src/modules/courier/courier.routes');
+const { createMockCourierProvider } = require('../../src/modules/courier/courier.provider.mock');
+const { createMemoryShipmentRepository } = require('./courier-stubs');
 
 const ISSUER = 'taqwa-frontend';
 const AUDIENCE = 'taqwa-backend';
@@ -140,6 +144,9 @@ function buildApp({
   paymentMethods = [],
   verifier: appVerifier,
   runTransaction,
+  courierProvider,
+  autoDispatchOnConfirm = false,
+  webhookSecret = 'test-secret',
 } = {}) {
   const effectiveVerifier = appVerifier || defaultVerifier;
   const userService = new UserService({
@@ -179,22 +186,21 @@ function buildApp({
     runTransaction: transaction,
   });
 
-  const orderService = new OrderService({
-    orderRepository: orderRepo,
-    cartRepository: cartRepo,
-    productRepository: productRepo,
-    variantRepository: variantRepo,
-    reservationService,
-    runTransaction: transaction,
-  });
-
-  const adminOrderService = new AdminOrderService({
-    orderRepository: orderRepo,
-    orderService,
-  });
-
   const paymentMethodService = new PaymentMethodService({
     paymentMethodRepository: paymentMethodRepo,
+  });
+
+  const shipmentRepo = createMemoryShipmentRepository();
+
+  const courierService = new CourierService({
+    shipmentRepository: shipmentRepo,
+    orderRepository: orderRepo,
+    provider: courierProvider || createMockCourierProvider(),
+    config: {
+      defaultItemWeightKg: 0.5,
+      webhookSecret,
+      reconcileStaleAfterMs: 60 * 60 * 1000,
+    },
   });
 
   const paymentService = new PaymentService({
@@ -203,6 +209,23 @@ function buildApp({
     orderRepository: orderRepo,
     mediaService,
     runTransaction: transaction,
+  });
+
+  const orderService = new OrderService({
+    orderRepository: orderRepo,
+    cartRepository: cartRepo,
+    productRepository: productRepo,
+    variantRepository: variantRepo,
+    reservationService,
+    courierService,
+    runTransaction: transaction,
+  });
+
+  const adminOrderService = new AdminOrderService({
+    orderRepository: orderRepo,
+    orderService,
+    courierService,
+    autoDispatchOnConfirm,
   });
 
   const app = express();
@@ -235,6 +258,10 @@ function buildApp({
     '/api/v1/admin/payment-methods',
     createAdminPaymentMethodRouter({ paymentMethodService, userService, verifier: effectiveVerifier })
   );
+  app.use(
+    '/api/v1',
+    createCourierRouter({ courierService, userService, verifier: effectiveVerifier })
+  );
   app.use(notFound);
   app.use(errorHandler);
 
@@ -251,6 +278,8 @@ function buildApp({
       paymentRepo,
       paymentMethodRepo,
       mediaService,
+      shipmentRepo,
+      courierService,
     },
   };
 }

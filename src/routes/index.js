@@ -14,6 +14,7 @@ const { defaultRouter: paymentMethodRouter } = require('../modules/payments/paym
 const { defaultRouter: paymentRouter } = require('../modules/payments/payment.routes');
 const { defaultAdminRouter: adminPaymentRouter } = require('../modules/payments/adminPayment.routes');
 const { defaultAdminRouter: adminPaymentMethodRouter } = require('../modules/payments/adminPaymentMethod.routes');
+const { defaultRouter: courierRouter } = require('../modules/courier/courier.routes');
 
 const router = Router();
 
@@ -43,6 +44,7 @@ v1.use('/payment-methods', paymentMethodRouter);
 v1.use('/admin/orders', adminOrderRouter);
 v1.use('/admin/payments', adminPaymentRouter);
 v1.use('/admin/payment-methods', adminPaymentMethodRouter);
+v1.use(courierRouter);
 
 router.use(API_BASE_PATH, v1);
 

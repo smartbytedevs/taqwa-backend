@@ -41,6 +41,7 @@ class OrderService {
     productRepository,
     variantRepository,
     reservationService,
+    courierService = null,
     runTransaction = withTransaction,
   }) {
     if (!orderRepository || typeof orderRepository.transitionStatus !== 'function') {
@@ -70,7 +71,24 @@ class OrderService {
     this.productRepository = productRepository;
     this.variantRepository = variantRepository;
     this.reservationService = reservationService;
+    this.courierService = courierService;
     this.runTransaction = runTransaction;
+  }
+
+  /**
+   * Best-effort courier cancellation after an order is cancelled. A provider
+   * failure must NEVER roll back the order cancellation — the shipment keeps a
+   * CANCELLATION_FAILED status and stays actionable via the admin UI.
+   */
+  async maybeCancelCourierShipment({ orderId, performedBy }) {
+    if (!this.courierService) {
+      return;
+    }
+    try {
+      await this.courierService.cancelForOrder({ orderId, performedBy });
+    } catch (err) {
+      console.error('[courier] cancel for order failed', { orderId, error: err.message });
+    }
   }
 
   orderNotFound() {
@@ -500,6 +518,7 @@ class OrderService {
       notAllowedError: this.cancellationNotAllowed(),
     });
 
+    await this.maybeCancelCourierShipment({ orderId, performedBy });
     return serializeCustomerOrder(updated);
   }
 
