@@ -1,0 +1,143 @@
+'use strict';
+
+const { assertObjectId } = require('./order.validation');
+const { serializeAdminOrder } = require('./order.serializer');
+const { normalizePagination } = require('../../utils/pagination');
+const { canTransition } = require('./order.state-machine');
+const { ORDER_STATUSES, REACHABLE_ORDER_STATUSES } = require('./order.constants');
+
+/**
+ * Admin/Staff order business logic (Phase 07, ADR-0015).
+ *
+ * These operations are NOT customer-scoped (staff/admin can read any order).
+ * The acting staff/admin id (`performedBy`) is always `req.user.id` — never a
+ * body field. State transitions delegate to OrderService.performTransition,
+ * which owns the atomic conditional status update and the reservation-release
+ * side effect for terminal transitions.
+ */
+class AdminOrderService {
+  constructor({ orderRepository, orderService }) {
+    if (!orderRepository || typeof orderRepository.findMany !== 'function') {
+      throw new Error('AdminOrderService requires an orderRepository');
+    }
+    if (!orderService || typeof orderService.performTransition !== 'function') {
+      throw new Error('AdminOrderService requires an orderService');
+    }
+    this.orderRepository = orderRepository;
+    this.orderService = orderService;
+  }
+
+  async listOrders({ status, customerId, page, limit }) {
+    const filter = {};
+    if (status !== undefined && status !== null && status !== '') {
+      if (!REACHABLE_ORDER_STATUSES.includes(status)) {
+        throw this.orderService.invalidOrder(
+          `status must be one of: ${REACHABLE_ORDER_STATUSES.join(', ')}`
+        );
+      }
+      filter.status = status;
+    }
+    if (customerId !== undefined && customerId !== null && customerId !== '') {
+      assertObjectId(customerId, 'customerId');
+      filter.customerId = customerId;
+    }
+    const { page: safePage, limit: safeLimit, skip } = normalizePagination({ page, limit });
+    return this.list(filter, safePage, safeLimit, skip);
+  }
+
+  async list(filter, safePage, safeLimit, skip) {
+    const [docs, total] = await Promise.all([
+      this.orderRepository.findMany(filter, {
+        sort: { createdAt: -1 },
+        skip,
+        limit: safeLimit,
+      }),
+      this.orderRepository.count(filter),
+    ]);
+    return {
+      orders: docs.map((doc) => serializeAdminOrder(doc)),
+      pagination: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
+  async getOrder(orderId) {
+    assertObjectId(orderId, 'orderId');
+    const doc = await this.orderRepository.findById(orderId);
+    if (!doc) {
+      throw this.orderService.orderNotFound();
+    }
+    return serializeAdminOrder(doc);
+  }
+
+  async assertTransition(orderId, fromStatus, toStatus, notAllowedError) {
+    const doc = await this.orderRepository.findById(orderId);
+    if (!doc) {
+      throw this.orderService.orderNotFound();
+    }
+    if (!canTransition(doc.status, toStatus)) {
+      throw notAllowedError;
+    }
+    return doc;
+  }
+
+  async confirmOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.PENDING,
+      ORDER_STATUSES.CONFIRMED,
+      this.orderService.confirmationNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.CONFIRMED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.confirmationNotAllowed(),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async processOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.CONFIRMED,
+      ORDER_STATUSES.PROCESSING,
+      this.orderService.processingNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.PROCESSING,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.processingNotAllowed(),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async rejectOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.PENDING,
+      ORDER_STATUSES.REJECTED,
+      this.orderService.rejectionNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.REJECTED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.rejectionNotAllowed(),
+    });
+    return serializeAdminOrder(updated);
+  }
+}
+
+module.exports = { AdminOrderService };

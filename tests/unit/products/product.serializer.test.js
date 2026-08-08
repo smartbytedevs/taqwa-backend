@@ -1,0 +1,138 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  computeEffectiveSellingPrice,
+  serializePublicProduct,
+  serializeAdminProduct,
+  serializeProductCard,
+} = require('../../../src/modules/products/product.serializer');
+
+function productDoc(overrides = {}) {
+  return {
+    _id: '507f1f77bcf86cd799439011',
+    name: 'Premium Abaya',
+    slug: 'premium-abaya',
+    description: 'A premium abaya',
+    categoryId: '507f1f77bcf86cd799439020',
+    images: [
+      { url: 'https://cdn.example.com/a.jpg', alt: 'Front', sortOrder: 0 },
+    ],
+    sellingPrice: 150000,
+    purchasePrice: 90000,
+    discount: { type: 'percentage', value: 10 },
+    featured: true,
+    newArrival: false,
+    bestDeal: false,
+    isActive: true,
+    measurementGuide: {
+      unit: 'inch',
+      fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
+      sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
+      imageUrl: 'https://cdn.example.com/guide.jpg',
+    },
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function variantDoc(overrides = {}) {
+  return {
+    _id: '507f1f77bcf86cd799439031',
+    productId: '507f1f77bcf86cd799439011',
+    sku: 'ABAYA-52',
+    attributes: { size: '52' },
+    sellingPriceOverride: null,
+    purchasePriceOverride: 80000,
+    isActive: true,
+    ...overrides,
+  };
+}
+
+const category = {
+  _id: '507f1f77bcf86cd799439020',
+  name: 'Abayas',
+  slug: 'abayas',
+  isActive: true,
+};
+
+test('computeEffectiveSellingPrice: percentage and fixed discounts', () => {
+  assert.equal(computeEffectiveSellingPrice(150000, { type: 'percentage', value: 10 }), 135000);
+  assert.equal(computeEffectiveSellingPrice(150000, { type: 'fixed', value: 5000 }), 145000);
+  assert.equal(computeEffectiveSellingPrice(150000, null), 150000);
+  assert.equal(computeEffectiveSellingPrice(150000, undefined), 150000);
+});
+
+test('public serialization never includes purchase price', () => {
+  const safe = serializePublicProduct(productDoc(), [variantDoc()], category);
+  assert.equal(safe.id, '507f1f77bcf86cd799439011');
+  assert.equal(safe.sellingPrice, 150000);
+  assert.equal(safe.effectiveSellingPrice, 135000);
+  assert.ok(!('purchasePrice' in safe), 'purchasePrice absent for public');
+  assert.ok(!('purchasePriceOverride' in safe.variants[0]), 'purchasePriceOverride absent');
+  assert.equal(safe.variants[0].effectiveSellingPrice, 135000);
+  const raw = JSON.stringify(safe);
+  assert.ok(!raw.includes('purchase'), 'no purchase cost anywhere in the public payload');
+});
+
+test('variant without override uses the product default price', () => {
+  const safe = serializePublicProduct(
+    productDoc(),
+    [variantDoc({ sellingPriceOverride: undefined, purchasePriceOverride: undefined })],
+    category
+  );
+  assert.equal(safe.variants[0].sellingPrice, 150000);
+  assert.equal(safe.variants[0].effectiveSellingPrice, 135000);
+});
+
+test('variant with an override prices itself independently of the product', () => {
+  const safe = serializePublicProduct(
+    productDoc(),
+    [variantDoc({ sellingPriceOverride: 160000, purchasePriceOverride: 90000 })],
+    category
+  );
+  assert.equal(safe.variants[0].sellingPrice, 160000);
+  assert.equal(safe.variants[0].effectiveSellingPrice, 144000, 'discount applies to the override');
+});
+
+test('admin serialization includes purchase price and overrides', () => {
+  const admin = serializeAdminProduct(productDoc(), [variantDoc()], category);
+  assert.equal(admin.purchasePrice, 90000);
+  assert.equal(admin.variants[0].purchasePriceOverride, 80000);
+});
+
+test('serialization emits safe IDs and ISO dates, never _id/__v', () => {
+  const safe = serializePublicProduct(productDoc(), [variantDoc()], category);
+  const raw = JSON.stringify(safe);
+  assert.ok(!raw.includes('_id'), 'no _id in the payload');
+  assert.ok(!raw.includes('__v'), 'no __v in the payload');
+  assert.ok(!raw.includes('attributeKey'), 'attributeKey is internal');
+  assert.equal(safe.createdAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(safe.variants[0].id, '507f1f77bcf86cd799439031');
+  assert.equal(safe.category.id, '507f1f77bcf86cd799439020');
+});
+
+test('measurement guide is serialized as a clean object with imageUrl', () => {
+  const safe = serializePublicProduct(productDoc(), [variantDoc()], category);
+  assert.equal(safe.measurementGuide.unit, 'inch');
+  assert.deepEqual(safe.measurementGuide.fields, [
+    { key: 'abayaLength', label: 'Length', sortOrder: 0 },
+  ]);
+  assert.deepEqual(safe.measurementGuide.sizes, [
+    { size: '52', measurements: { abayaLength: 50 } },
+  ]);
+  assert.equal(safe.measurementGuide.imageUrl, 'https://cdn.example.com/guide.jpg');
+});
+
+test('product card carries prices, flags, and category but no variants/guide', () => {
+  const card = serializeProductCard(productDoc(), category);
+  assert.equal(card.id, '507f1f77bcf86cd799439011');
+  assert.equal(card.effectiveSellingPrice, 135000);
+  assert.equal(card.category.id, '507f1f77bcf86cd799439020');
+  assert.ok(!('variants' in card), 'card has no variants');
+  assert.ok(!('measurementGuide' in card), 'card has no measurement guide');
+  assert.ok(!('purchasePrice' in card), 'card has no purchase price');
+});

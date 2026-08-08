@@ -1,0 +1,91 @@
+'use strict';
+
+const { validateTransitionInput } = require('./order.validation');
+const { ORDER_MESSAGES } = require('./order.constants');
+
+/**
+ * Thin admin/staff order controller (Phase 07): validate input, delegate to
+ * the service, serialize the response envelope. The acting staff/admin id
+ * ALWAYS comes from `req.user.id` — never from the request body.
+ */
+function createAdminOrderController({ adminOrderService }) {
+  if (!adminOrderService) {
+    throw new Error('createAdminOrderController requires an adminOrderService');
+  }
+
+  const performedBy = (req) => req.user.id;
+
+  return {
+    // GET /api/v1/admin/orders — ADMIN/STAFF.
+    listOrders: async (req, res) => {
+      const data = await adminOrderService.listOrders({
+        status: req.query.status,
+        customerId: req.query.customerId,
+        page: req.query.page,
+        limit: req.query.limit,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDERS_FETCHED,
+        data,
+      });
+    },
+
+    // GET /api/v1/admin/orders/:id — ADMIN/STAFF.
+    getOrder: async (req, res) => {
+      const order = await adminOrderService.getOrder(req.params.id);
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_FETCHED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/confirm — ADMIN/STAFF.
+    confirmOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.confirmOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_CONFIRMED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/process — ADMIN/STAFF.
+    processOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.processOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_PROCESSING,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/reject — ADMIN/STAFF.
+    rejectOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.rejectOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_REJECTED,
+        data: { order },
+      });
+    },
+  };
+}
+
+module.exports = { createAdminOrderController };

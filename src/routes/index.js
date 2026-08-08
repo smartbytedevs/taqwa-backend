@@ -1,0 +1,49 @@
+'use strict';
+
+const { Router } = require('express');
+const { API_BASE_PATH } = require('../constants');
+const healthRouter = require('./health.routes');
+const { defaultRouter: userRouter } = require('../modules/users/user.routes');
+const { defaultRouter: categoryRouter } = require('../modules/categories/category.routes');
+const { defaultRouter: productRouter } = require('../modules/products/product.routes');
+const { defaultRouter: inventoryRouter } = require('../modules/inventory/inventory.routes');
+const { defaultRouter: cartRouter } = require('../modules/cart/cart.routes');
+const { defaultRouter: orderRouter } = require('../modules/orders/order.routes');
+const { defaultAdminRouter: adminOrderRouter } = require('../modules/orders/adminOrder.routes');
+const { defaultRouter: paymentMethodRouter } = require('../modules/payments/paymentMethod.routes');
+const { defaultRouter: paymentRouter } = require('../modules/payments/payment.routes');
+const { defaultAdminRouter: adminPaymentRouter } = require('../modules/payments/adminPayment.routes');
+const { defaultAdminRouter: adminPaymentMethodRouter } = require('../modules/payments/adminPaymentMethod.routes');
+
+const router = Router();
+
+/**
+ * Version 1 API namespace.
+ *
+ * Future phase API groups (see docs/api-contract.md):
+ *   /api/v1/public/*
+ *   /api/v1/customer/*
+ *   /api/v1/admin/*
+ *   /api/v1/staff/*
+ *   /api/v1/webhooks/*
+ *
+ * Future module routers are mounted under their group, e.g.:
+ *   router.use('/admin', adminRouter); // where adminRouter mounts /products, /orders ...
+ */
+const v1 = Router();
+v1.use('/health', healthRouter);
+v1.use(userRouter);
+v1.use('/categories', categoryRouter);
+v1.use('/products', productRouter);
+v1.use('/inventory', inventoryRouter);
+v1.use('/cart', cartRouter);
+v1.use('/orders', orderRouter);
+v1.use('/orders', paymentRouter);
+v1.use('/payment-methods', paymentMethodRouter);
+v1.use('/admin/orders', adminOrderRouter);
+v1.use('/admin/payments', adminPaymentRouter);
+v1.use('/admin/payment-methods', adminPaymentMethodRouter);
+
+router.use(API_BASE_PATH, v1);
+
+module.exports = router;
