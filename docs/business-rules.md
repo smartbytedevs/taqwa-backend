@@ -480,6 +480,103 @@ to the frontend and never committed to the repository (see `.gitignore`).
 
 ---
 
+## 14. Returns & Refunds Rules (decided — Phase 10, ADR-0018)
+
+### 14.1 Separation & scope
+
+- Returns are a **SEPARATE state machine, deliberately decoupled from the
+  order machine** (§12.4): the return service **never mutates the Order
+  document**, and the order-level `RETURN_REQUESTED` / `RETURNED` states stay
+  **reserved and unreachable**. The refund service **never mutates the Payment
+  or Order documents** either.
+- A refund is the **financial record for an accepted, COMPLETED return**. It
+  is auto-created at `PENDING` inside the return's `APPROVED → COMPLETED`
+  transaction and is 1:1 with the return (unique `return` index).
+
+### 14.2 Eligibility
+
+- Only the **owning customer** may start a return for their own order
+  (`{ _id, customerId }` lookup; cross-customer → **404 RETURN_NOT_FOUND**,
+  existence never leaked, §12.8).
+- Server-derived only: the order must be `CONFIRMED` or `PROCESSING` (§12.4)
+  → else `409 RETURN_NOT_ELIGIBLE`, and the request must arrive within
+  `RETURN_LIMITS.ELIGIBLE_DAYS` (30) of `order.createdAt` → else `409
+  RETURN_WINDOW_EXPIRED`. The client can never supply or override eligibility.
+
+### 14.3 Idempotency & duplicate prevention
+
+- The `Idempotency-Key` header (same rules as checkout, §12.5) plus the unique
+  compound index `{ orderId, idempotencyKey }` make submission replay-safe:
+  same key + same body → returns the original return (`created: false`); same
+  key + different body → `409 RETURN_IDEMPOTENCY_CONFLICT`. A missing key →
+  `400 INVALID_RETURN`.
+- **Per-item availability** (no double-refund): available = `orderItem.quantity`
+  minus the quantity claimed by `PENDING` / `APPROVED` / `COMPLETED` returns
+  (§14.5). Claiming more than available → `409 RETURN_QUANTITY_EXCEEDED`. An
+  item that is not part of the order → `404 RETURN_ITEM_NOT_FOUND`. `REJECTED`
+  and `CANCELLED` returns release their claim (they never restocked).
+- DOCUMENTED LIMITATION: two concurrent submissions with **different** keys for
+  overlapping quantities can both pass the availability check before either
+  commits (there is no atomic "claim" document); the unique index still blocks
+  same-key replays.
+
+### 14.4 Item snapshots & money
+
+- Return items **snapshot** the order's immutable OrderItem price fields
+  (`unitPriceMinorUnits`, `discountMinorUnits`, `productId`,
+  `productVariantId`, `productName`, `sku`) at submission time (§3) — later
+  catalog edits never rewrite historical returns or refunds.
+- The refund amount is always **server-derived**: `Σ (unitPriceMinorUnits −
+  discountMinorUnits) × quantity` across the return's snapshots. **No
+  delivery-fee refunds.** All money is INTEGER minor units (paisa); the Refund
+  model enforces `min 0` + `isInteger`.
+
+### 14.5 Return state machine
+
+- `PENDING → APPROVED | REJECTED | CANCELLED`; `APPROVED → COMPLETED |
+  CANCELLED`. `REJECTED`, `COMPLETED`, `CANCELLED` are terminal.
+- **Refund + restock side effects happen ONLY at `APPROVED → COMPLETED`**
+  — never on approval — so cancelling an `APPROVED` return has nothing to undo.
+- Every transition is an **atomic conditional update** (`conditionalTransition`
+  guarded on the current status, §12.4), so concurrent approve/reject/complete/
+  cancel calls cannot double-apply. `approve`/`reject`/`cancel` are idempotent
+  in the target status; wrong status → `409 RETURN_INVALID_STATE`.
+
+### 14.6 Completion transaction (restock + refund)
+
+- `POST /admin/returns/:id/complete` (ADMIN+STAFF) runs **ONE** `withTransaction`:
+  1. atomic `APPROVED → COMPLETED` transition (conflict point — two concurrent
+     completes cannot double-restock),
+  2. each returned line is restocked ONLINE via
+     `restockOnlineInTransaction` (one `RETURN_RESTOCK` `InventoryMovement`
+     per line),
+  3. the refund is auto-created at `PENDING` (`createRefundInTransaction`) with
+     the server-derived amount,
+  4. the `refundId` is persisted back onto the Return in the same transaction.
+- A `MANUAL` order's refund links the **verified** Payment via `paymentId`; a
+  `COD` order has no captured payment → `paymentId: null` (informational).
+
+### 14.7 Refund state machine
+
+- `PENDING → PROCESSED | VOIDED`, both terminal. `process` and `void` are
+  ADMIN+STAFF, idempotent in the target status, atomic conditional transitions;
+  wrong status → `409 REFUND_INVALID_STATE`.
+- Customers never mutate refund records; every transition records the actor in
+  `statusHistory`. Refund `refundNumber` is `RFD-YYYYMMDD-XXXXXX` (unique).
+
+### 14.8 Access control
+
+- Customer surface: `POST /api/v1/orders/:orderId/returns` (create), `GET
+  /api/v1/orders/:orderId/returns` (list), `GET
+  /api/v1/orders/:orderId/returns/:returnId` (detail), `POST
+  /api/v1/orders/:orderId/returns/:returnId/cancel` — all scoped to the owning
+  customer (`customerId` always in the query).
+- Admin surface: `/api/v1/admin/returns` (list/detail/approve/reject/complete/
+  cancel) and `/api/v1/admin/refunds` (list/detail/process/void) — ADMIN+STAFF
+  only. The acting id always comes from `req.user.id`, never the body.
+
+---
+
 ## Planned Domain Rules
 
 The following are marked as **Planned — to be finalized in their implementing
@@ -492,10 +589,10 @@ phase** and MUST NOT be fabricated now:
 | Inventory & reservations | **Finalized — see §11 (Phase 06)** |
 | Cart & orders lifecycle | **Finalized — see §12 (Phase 07)** |
 | Payments (manual, cash on delivery) | **Finalized — see §13 (Phase 08)** |
+| Returns & refunds | **Finalized — see §14 (Phase 10, ADR-0018)** |
 | Customers (profile extension) | Planned — to be finalized in Phase XX |
-| Returns & cancellations | Planned — to be finalized in the orders/payments phase (the `RETURN_*` states are reserved in §12) |
 | Expenses | Planned — to be finalized in Phase XX |
 | Analytics & profit/loss | Planned — to be finalized in Phase XX |
 | Staff/admin management APIs | Planned — to be finalized in a future users/rbac phase |
-| Courier (Pathao) | Planned — to be finalized in the courier phase |
+| Courier (Pathao) | **Finalized — Phase 09 (ADR-0017)** |
 | Notifications (email) | Planned — to be finalized in the notifications phase |

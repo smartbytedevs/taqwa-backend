@@ -5,10 +5,13 @@ jewelry, baby dresses, girls' fashion, and accessories.
 
 ## Status
 
-**Phase 08 — Manual payment system: customer multipart proof submission behind a
-media abstraction (Cloudinary adapter), payment/payment-method module, exact-amount
-policy, Idempotency-Key idempotency, STAFF/ADMIN verify/reject with atomic
-transitions, resubmission of rejected payments, and ADMIN-managed payment methods.**
+**Phase 10 — Returns + Refunds: customers request returns on their own orders
+(idempotent, replay-safe submissions with server-derived eligibility and item
+price snapshots); STAFF/ADMIN approve/reject/cancel and complete returns in ONE
+transaction that restocks ONLINE stock (`RETURN_RESTOCK` ledger movement) and
+auto-creates a SERVER-DERIVED refund at PENDING; STAFF/ADMIN then process or
+void the refund. The return machine is a SEPARATE state machine (ADR-0018);
+order-level RETURN_REQUESTED/RETURNED stay reserved.**
 The database connection layer, fail-fast startup, graceful shutdown, and
 repository infrastructure are in place (Phase 01), plus the
 authentication/authorization security foundation (Phase 02: the backend is a
@@ -59,15 +62,31 @@ with atomic conditional transitions; a rejected payment is resubmitted in place.
 Payment methods are ADMIN-managed (soft deactivation only, unique `code`) and
 customers see ACTIVE methods only. **Verify never auto-confirms the order.** No
 online gateways or webhooks — Phase 08 is deliberately manual-proof + COD only.
-Returns, courier sync, fulfillment, and payment gateways remain future phases.
+Phase 09 adds the **Courier** module (`src/modules/courier/`): Pathao dispatch
+with consignment creation, webhook signature verification, status
+reconciliation, and an idempotent cancel — order cancellation can cancel an
+ACTIVE shipment. A mock courier provider is active in non-production environments.
+Phase 10 adds the **Returns + Refunds** modules (`src/modules/returns/`,
+`src/modules/refunds/`): customers request returns on their own orders
+(replay-safe `{ orderId, idempotencyKey }` submissions; eligibility is
+server-derived — own order, CONFIRMED/PROCESSING, within 30 days of
+`order.createdAt`); STAFF/ADMIN approve/reject/cancel returns and complete them
+in ONE transaction that restocks each line ONLINE (`RETURN_RESTOCK`) and
+auto-creates the refund at PENDING with a SERVER-DERIVED amount from immutable
+item snapshots (no delivery-fee refunds); STAFF/ADMIN then process or void the
+refund (`PENDING → PROCESSED | VOIDED`). Per-item availability plus the unique
+compound index prevent double-claim and replay. See `docs/return-state-machine.md`
+and `docs/decisions/ADR-0018-returns-and-refunds.md`.
+Fulfillment (dispatch from confirmed orders), email, and payment gateways remain
+future phases.
 
 ## Stack
 
 - Node.js (>= 20.12.0) · Express.js · JavaScript (CommonJS)
 - Mongoose · MongoDB Atlas
 - `jose` — JWT verification + JWKS (caching/rotation)
-- Cloudinary (media adapter — Phase 08); Pathao courier, email provider
-  (planned integrations)
+- Cloudinary (media adapter — Phase 08); Pathao (courier adapter — Phase 09);
+  email provider (planned integration)
 
 ## Quick Start
 

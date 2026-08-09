@@ -39,6 +39,9 @@ const STOCK_LOCATION_VALUES = Object.freeze([
  * - RESERVATION            reservedQuantity += quantity (from ONLINE availability)
  * - RESERVATION_RELEASE    reservedQuantity -= quantity (returns to availability)
  * - RESERVATION_CONSUME    reservedQuantity -= quantity AND onlineQuantity -= quantity
+ * - RETURN_RESTOCK         onlineQuantity += quantity (Phase 10, ADR-0018:
+ *                          stock returned by a COMPLETED return; quantity is
+ *                          a POSITIVE magnitude, toLocation = ONLINE)
  *
  * Corrections are always NEW movements — there is no update/delete of a
  * movement and no generic inventory PATCH.
@@ -52,6 +55,7 @@ const MOVEMENT_TYPES = Object.freeze({
   RESERVATION: 'RESERVATION',
   RESERVATION_RELEASE: 'RESERVATION_RELEASE',
   RESERVATION_CONSUME: 'RESERVATION_CONSUME',
+  RETURN_RESTOCK: 'RETURN_RESTOCK',
 });
 
 const MOVEMENT_TYPE_VALUES = Object.freeze(Object.values(MOVEMENT_TYPES));

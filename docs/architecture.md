@@ -1,6 +1,6 @@
 # Taqwa Backend — Architecture
 
-Status: **Approved (Phase 08 — Manual payment system on the order foundation; customer multipart proof submission behind a media abstraction, payment/payment-method module, STAFF/ADMIN verify/reject with atomic transitions, resubmission, idempotency, exact-amount policy)**
+Status: **Approved (Phase 10 — Returns + Refunds on the Phase 07 order / Phase 08 payment foundation: customer return requests on own orders with server-derived eligibility and replay-safe idempotency, item price snapshots, per-item availability dedup, STAFF/ADMIN approve/reject/cancel, and completion in ONE transaction that restocks ONLINE stock and auto-creates a server-derived PENDING refund; the return machine is a SEPARATE state machine decoupled from the order machine — ADR-0018)**
 
 This document is the source of truth for the Taqwa backend architecture. Future
 development phases MUST follow these decisions. Changes to the architecture
@@ -286,6 +286,16 @@ Exit process
   session concept); the payment document's create/resubmission commits inside
   `withTransaction`, and a DB failure after a successful upload triggers a
   **best-effort media delete** so no orphan proof files are left behind.
+- **Phase 10 return completion** runs **one** `withTransaction` per completed
+  return: the atomic `APPROVED → COMPLETED` conditional transition, the ONLINE
+  restock of every returned line (`restockOnlineInTransaction`, one
+  `RETURN_RESTOCK` ledger movement per line), the refund auto-create at PENDING
+  (`createRefundInTransaction`, server-derived amount from the return's
+  immutable item snapshots), and the `refundId` write-back all commit or roll
+  back together. The conditional transition is the conflict point, so two
+  concurrent completes can never double-restock or double-refund. Every
+  return/refund status change (approve/reject/cancel/complete/process/void) is
+  a `conditionalTransition` guarded on the current status (ADR-0018).
 - **Indexing philosophy:** indexes belong to the model/domain that owns the
   query pattern and must be justified by expected access patterns. No
   speculative business indexes.
@@ -360,6 +370,8 @@ cart
 orders
 payments
 courier
+returns
+refunds
 expenses
 analytics
 notifications
@@ -377,7 +389,12 @@ reservations) landed in Phase 06; the `cart` module (per-customer draft) and
 the `orders` module (checkout, order/orderItem snapshots, order state machine,
 staff/admin order operations) landed in Phase 07; the `payments` module
 (customer multipart proof submission, payment/payment-method models, STAFF/
-ADMIN verify/reject) landed in Phase 08. The remaining business
+ADMIN verify/reject) landed in Phase 08; the `courier` module (Pathao
+consignment dispatch, webhook signature verification, status reconciliation,
+idempotent cancel) landed in Phase 09 (ADR-0017); the `returns` and `refunds`
+modules (customer return requests with idempotency + item snapshots, STAFF/
+ADMIN approve/reject/cancel/complete, and refund process/void) landed in
+Phase 10 (ADR-0018). The remaining business
 modules are not implemented yet.
 
 ## 11. API Convention
@@ -539,18 +556,23 @@ Product + ProductVariant catalog module with measurement guides, atomic
 create, purchase-price privacy, and ADMIN/STAFF permissions (Phase 05), the
 Inventory module with per-variant stock, an immutable movement ledger, and
 the reservation lifecycle (Phase 06), the Cart + Order & checkout lifecycle
-with customer-scoped orders and staff/admin order operations (Phase 07), and
-the manual Payment + PaymentMethod module with customer multipart proof
-submission and STAFF/ADMIN verify/reject (Phase 08) are
+with customer-scoped orders and staff/admin order operations (Phase 07), the
+manual Payment + PaymentMethod module with customer multipart proof
+submission and STAFF/ADMIN verify/reject (Phase 08), the Courier module
+(Pathao dispatch, webhook signature verification, status reconciliation,
+idempotent cancel — Phase 09, ADR-0017), and the Returns + Refunds modules
+(customer return requests, item snapshots, idempotent/duplicate prevention,
+STAFF/ADMIN approve/reject/cancel/complete with restock + server-derived
+refund in one transaction, refund process/void — Phase 10, ADR-0018) are
 implemented. The following business domains are intentionally NOT implemented
 and belong to later phases: **online payment gateways / webhooks / automatic
-verification** (Phase 08 is deliberately manual-proof + COD only — the payment
-state machine has no gateway or webhook surface), **returns**
-and **cancellations beyond the pre-confirmation cancel/reject** (the `RETURN_*`
-states are reserved but unreachable), **courier sync** (Pathao integration),
-**fulfillment** (shipping a confirmed order is a future action — reservations
-are only released on cancel/reject, never auto-expired, and consumed at a
-future fulfillment step), customers (profile extension), analytics, expenses,
+verification** (payment is deliberately manual-proof + COD only — the payment
+state machine has no gateway or webhook surface), **order-level return
+states** (the `RETURN_*` states on the Order stay reserved and unreachable —
+returns live in their own SEPARATE machine, ADR-0018), **fulfillment**
+(shipping a confirmed order is a future action — reservations are only
+released on cancel/reject, never auto-expired, and consumed at a future
+fulfillment step), customers (profile extension), analytics, expenses,
 admin/staff management APIs, and the remaining business models/schemas.
 Reservations are referenced from orders via `referenceType: 'ORDER'` /
 `referenceId: orderId`.

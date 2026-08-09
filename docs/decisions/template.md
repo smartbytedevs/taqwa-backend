@@ -43,3 +43,5 @@ Positive and negative implications of the decision.
 | [ADR-0014](./ADR-0014-inventory-ledger-and-reservation-architecture.md) | Inventory, stock ledger & reservation foundation |
 | [ADR-0015](./ADR-0015-order-checkout-lifecycle.md) | Order & checkout lifecycle: cart, checkout, reservations, order state machine |
 | [ADR-0016](./ADR-0016-manual-payment-and-proof-verification.md) | Manual payment & proof verification: payment state machine, payment methods, media upload boundary |
+| [ADR-0017](./ADR-0017-courier-integration.md) | Courier integration (Pathao): shipment state machine, webhook security, COD money handling |
+| [ADR-0018](./ADR-0018-returns-and-refunds.md) | Returns & refunds: separate return machine, item snapshots, idempotency, single completion transaction, server-derived refunds |

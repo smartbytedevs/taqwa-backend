@@ -137,6 +137,23 @@ codes ahead of need.
 | `INVALID_PAYMENT_METHOD` | Payment-method payload/id validation failed (malformed id, unknown/operator/immutable fields, empty patch). |
 | `PAYMENT_METHOD_CODE_ALREADY_EXISTS` | A payment method with the same normalized `code` already exists. |
 | `INVALID_PAYMENT_STATUS` | Admin payment list filter `status` is not a valid payment status. |
+| `RETURN_NOT_FOUND` | Return not found (or — for customer-scoped reads — the return belongs to another customer / a different order). |
+| `INVALID_RETURN` | Return payload/id validation failed (malformed id, unknown/operator fields, missing/oversized `reason`, `items` not an array, bad pagination). |
+| `INVALID_RETURN_STATUS` | Admin return list filter `status` is not a valid return status. |
+| `RETURN_NOT_ELIGIBLE` | The order is not eligible for a return (not the customer's own, status not `CONFIRMED`/`PROCESSING`, or `paymentMethod` not `MANUAL`/`COD`). |
+| `RETURN_WINDOW_EXPIRED` | The return window (30 days from `order.createdAt`) has expired. |
+| `RETURN_ITEM_NOT_FOUND` | One or more requested `orderItemId`s do not belong to the order. |
+| `RETURN_QUANTITY_EXCEEDED` | Requested return quantity exceeds the still-returnable quantity (order quantity minus already-returned). |
+| `RETURN_ITEM_DUPLICATE` | The same `orderItemId` appears more than once in the request `items`. |
+| `RETURN_INVALID_STATE` | The requested transition is not allowed from the return's current status (e.g. cancelling an `APPROVED` return as the customer, or a lost race). |
+| `RETURN_IDEMPOTENCY_CONFLICT` | A retry with the same `Idempotency-Key` presented a conflicting return body (different fingerprint). |
+| `RETURN_NUMBER_GENERATION_FAILED` | Return-number generation collided beyond the bounded retry limit. |
+| `REFUND_NOT_FOUND` | Refund not found. |
+| `INVALID_REFUND` | Refund payload/id validation failed (malformed id, unknown/operator fields, bad pagination). |
+| `INVALID_REFUND_STATUS` | Admin refund list filter `status` is not a valid refund status. |
+| `REFUND_INVALID_STATE` | The requested transition is not allowed from the refund's current status (e.g. processing a `VOIDED` refund, or a lost race). |
+| `REFUND_RETURN_NOT_COMPLETED` | A refund may only be processed once its linked return is `COMPLETED`. |
+| `REFUND_NUMBER_GENERATION_FAILED` | Refund-number generation collided beyond the bounded retry limit. |
 
 ## 6. Implemented Endpoints
 
@@ -1197,6 +1214,122 @@ shipments are acknowledged (`200`) and ignored. Terminal provider statuses
 (`*delivered*`/`*cancelled*`) transition the shipment; other updates refresh
 the provider snapshot only.
 
+### Returns (Phase 10)
+
+Mounted from `src/modules/returns/return.routes.js` (ADR-0018). Returns use a
+**separate state machine** (`docs/return-state-machine.md`) decoupled from the
+order machine — the return service never mutates the Order document and the
+order-level `RETURN_REQUESTED`/`RETURNED` states stay reserved. Item prices are
+IMMUTABLE snapshots taken from the order at request time; all money is integer
+minor units. The customer surface is fully customer-scoped: cross-customer
+access resolves as `404 RETURN_NOT_FOUND` (never 403).
+
+#### `POST /api/v1/orders/:orderId/returns` — CUSTOMER (own order)
+
+Submit a return request. Body `{ reason, items: [{ orderItemId, quantity }],
+notes? }` (JSON) with a **required `Idempotency-Key` header** (same conventions
+as checkout). Server-derived eligibility: own order, status `CONFIRMED`/
+`PROCESSING`, within 30 days of `order.createdAt`, each item still fully or
+partially returnable, no duplicate `orderItemId`.
+
+- `201` — `data.return` created. A replay of the exact same body with the same
+  key returns `200` with the ORIGINAL return (`data.return`) — no duplicate.
+- `400` `INVALID_RETURN` | `RETURN_ITEM_DUPLICATE`; `409` `RETURN_NOT_ELIGIBLE`
+  | `RETURN_WINDOW_EXPIRED` | `RETURN_ITEM_NOT_FOUND` |
+  `RETURN_QUANTITY_EXCEEDED` | `RETURN_IDEMPOTENCY_CONFLICT`.
+- `data.return` shape (customer view): `{ id, returnNumber, orderId, status,
+  statusHistory, items, reason, notes, refundId, approvedAt, rejectedAt,
+  cancelledAt, completedAt, createdAt, updatedAt }`.
+
+#### `GET /api/v1/orders/:orderId/returns` — CUSTOMER (own order)
+
+List the customer's returns for the order. Query: `page`, `limit`. `200` with
+`data.returns` + `data.pagination`.
+
+#### `GET /api/v1/orders/:orderId/returns/:returnId` — CUSTOMER (own order)
+
+Return detail (customer view, no `customerId`/reviewer identities). `404`
+`RETURN_NOT_FOUND`.
+
+#### `POST /api/v1/orders/:orderId/returns/:returnId/cancel` — CUSTOMER (own order)
+
+Cancel an own `PENDING` return. `PENDING → CANCELLED`; already-cancelled
+returns idempotently resolve `200`. An `APPROVED` (or later) return → `409`
+`RETURN_INVALID_STATE` (customer cancellation is `PENDING`-only; later states
+need staff).
+
+#### `GET /api/v1/admin/returns` — ADMIN/STAFF
+
+List returns. Query (OPT-IN filters): `status` (`PENDING|APPROVED|REJECTED|
+COMPLETED|CANCELLED`), `customerId`, `orderId`, `orderNumber`, `dateFrom`,
+`dateTo`, `page`, `limit`. `200` with `data.returns` + `data.pagination`.
+`400` `INVALID_RETURN` / `INVALID_RETURN_STATUS`. The admin view adds
+`customerId` and the reviewer identities (`approvedBy`, `rejectedBy`,
+`cancelledBy`, `completedBy`).
+
+#### `GET /api/v1/admin/returns/:id` — ADMIN/STAFF
+
+Full return detail (admin view). `404` `RETURN_NOT_FOUND`.
+
+#### `POST /api/v1/admin/returns/:id/approve` — ADMIN/STAFF
+
+`PENDING → APPROVED`. Already-`APPROVED` resolves idempotently `200`; any other
+state → `409` `RETURN_INVALID_STATE`. `400` `INVALID_RETURN` (unknown fields).
+
+#### `POST /api/v1/admin/returns/:id/reject` — ADMIN/STAFF
+
+`PENDING → REJECTED` (terminal). Already-`REJECTED` resolves idempotently;
+other states → `409` `RETURN_INVALID_STATE`.
+
+#### `POST /api/v1/admin/returns/:id/complete` — ADMIN/STAFF
+
+`APPROVED → COMPLETED` — the ONLY transition with side effects: restock
+(`RETURN_RESTOCK` movement, online) + auto-creation of the `PENDING` refund
+(server-derived amount from the snapshots) happen in ONE transaction. Already-
+`COMPLETED` resolves idempotently (no double restock/refund); other states →
+`409` `RETURN_INVALID_STATE`. Returns `data.return` with its `refundId` set.
+
+#### `POST /api/v1/admin/returns/:id/cancel` — ADMIN/STAFF
+
+`PENDING`/`APPROVED → CANCELLED` (no side effects exist before `COMPLETED`).
+Already-`CANCELLED` resolves idempotently; `REJECTED`/`COMPLETED` → `409`
+`RETURN_INVALID_STATE`.
+
+### Refunds (Phase 10)
+
+Mounted from `src/modules/refunds/refund.routes.js` (ADR-0018), ADMIN/STAFF
+only. A refund is the financial record for a `COMPLETED` return — created
+`PENDING` at return-completion with a server-derived amount, never mutated by
+API input, and **never mutates the original Payment/Order documents**. State
+machine: `PENDING → PROCESSED | VOIDED`, both terminal
+(`docs/refund-state-machine.md`).
+
+#### `GET /api/v1/admin/refunds` — ADMIN/STAFF
+
+List refunds. Query (OPT-IN filters): `status` (`PENDING|PROCESSED|VOIDED`),
+`orderId`, `returnId`, `customerId`, `refundNumber`, `dateFrom`, `dateTo`,
+`page`, `limit`. `200` with `data.refunds` + `data.pagination`. `400`
+`INVALID_REFUND` / `INVALID_REFUND_STATUS`.
+
+#### `GET /api/v1/admin/refunds/:id` — ADMIN/STAFF
+
+Refund detail: `{ id, refundNumber, return: { id, returnNumber, status },
+order: { id, orderNumber }, paymentMethod, paymentId, amount, status, note,
+processedBy, processedAt, voidedBy, voidedAt, customer, statusHistory,
+createdAt, updatedAt }`. `404` `REFUND_NOT_FOUND`.
+
+#### `POST /api/v1/admin/refunds/:id/process` — ADMIN/STAFF
+
+`PENDING → PROCESSED`. Already-`PROCESSED` resolves idempotently; `VOIDED` →
+`409` `REFUND_INVALID_STATE`. The refund is only processable once its linked
+return is `COMPLETED` (guaranteed by construction — refunds are auto-created at
+return-completion).
+
+#### `POST /api/v1/admin/refunds/:id/void` — ADMIN/STAFF
+
+`PENDING → VOIDED` (terminal). Already-`VOIDED` resolves idempotently;
+`PROCESSED` → `409` `REFUND_INVALID_STATE`.
+
 ## 7. Planned Endpoint Groups
 
 **Planned — to be finalized per module in their implementing phases.**
@@ -1206,7 +1339,8 @@ the provider snapshot only.
 | Customers | `/api/v1/admin/customers*` | Phase XX |
 | Orders | `/api/v1/admin/orders*`, `/api/v1/customer/orders*` | **Implemented (Phase 07)** — see the Orders sections above |
 | Payments | `/api/v1/admin/payments*`, `/api/v1/payment-methods`, `/api/v1/orders/:orderId/payment` | **Implemented (Phase 08)** — see the Payments sections above (webhooks remain Phase XX) |
-| Returns / cancellations | `/api/v1/admin/orders/*/returns*` | Phase XX |
+| Returns | `/api/v1/orders/:orderId/returns*`, `/api/v1/admin/returns*` | **Implemented (Phase 10)** — see the Returns section above |
+| Refunds | `/api/v1/admin/refunds*` | **Implemented (Phase 10)** — see the Refunds section above |
 | Expenses | `/api/v1/admin/expenses*` | Phase XX |
 | Analytics | `/api/v1/admin/analytics*` | Phase XX |
 | Staff/admin management | `/api/v1/admin/users*` | Phase XX |
@@ -1226,6 +1360,13 @@ The payments groups are **implemented (Phase 08)** at
 `/api/v1/orders/:orderId/payment` + `/api/v1/payment-methods` (customer) and
 `/api/v1/admin/payments` + `/api/v1/admin/payment-methods` (ADMIN/STAFF) — see
 the Payments sections above. Webhook-based payment confirmation remains planned.
+
+The returns and refunds groups are **implemented (Phase 10, ADR-0018)** at
+`/api/v1/orders/:orderId/returns` (customer, own returns) and
+`/api/v1/admin/returns` + `/api/v1/admin/refunds` (ADMIN/STAFF) — see the
+Returns / Refunds sections above. Order-level `RETURN_REQUESTED` / `RETURNED`
+states remain reserved for a future fulfillment phase; the return lifecycle is
+a separate document state machine.
 
 Each protected group mounts with `authenticate` + `resolveCurrentUser` + the
 route-group roles from `docs/rbac-matrix.md`. Exact paths, parameters,

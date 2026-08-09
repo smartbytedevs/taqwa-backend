@@ -1,6 +1,6 @@
 # Taqwa Backend — Inventory State Machine
 
-Status: **Stock model decided (Phase 00); inventory & reservation state machine finalized (Phase 06, ADR-0014); Order boundary implemented (Phase 07, ADR-0015)**
+Status: **Stock model decided (Phase 00); inventory & reservation state machine finalized (Phase 06, ADR-0014); Order boundary implemented (Phase 07, ADR-0015); return restock implemented (Phase 10, ADR-0018)**
 
 ## 1. Decided Model
 
@@ -73,6 +73,7 @@ Commands and their ledger type:
 | reservation `release` | Decrement `reservedQuantity`. | `RESERVATION_RELEASE` |
 | reservation `consume` | Decrement `reservedQuantity` AND `onlineQuantity`. | `RESERVATION_CONSUME` |
 | reservation `expire` | Like release (ledger `reason: "expired"`). | `RESERVATION_RELEASE` |
+| return restock (Phase 10) | Unconditional ONLINE increase; return completion only, in the same txn as the refund. No ACTIVE-variant requirement. | `RETURN_RESTOCK` |
 
 **Atomicity/concurrency:** mutations are **atomic conditional updates**
 (`findOneAndUpdate` with a guard — e.g. `$expr: {

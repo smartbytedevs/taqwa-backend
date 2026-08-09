@@ -357,6 +357,63 @@ class InventoryService {
     return serializeInventory(inventory);
   }
 
+  /**
+   * TRANSACTION-EMBEDDED primitive for the Returns phase (Phase 10, ADR-0018).
+   *
+   * Restocks `quantity` back into ONLINE availability INSIDE an already-started
+   * transaction (`session` REQUIRED). Called by the returns module when a
+   * return completes (return APPROVED → COMPLETED), so the stock restoration,
+   * the ledger movement, and the return status change commit/roll back
+   * together.
+   *
+   * Unlike the ADMIN API paths, this primitive does NOT run its own
+   * transaction, does NOT require an ACTIVE variant (restocking an inactive or
+   * out-of-catalog variant must remain possible), and does NOT serialize.
+   * Enforces (within the caller's session):
+   *   - existing inventory record → INVENTORY_NOT_FOUND
+   *   - quantity is a positive integer
+   *   - one RETURN_RESTOCK movement in the same commit
+   *
+   * Returns the RAW updated inventory document (not serialized) so the caller
+   * can read `_id` for the ledger record.
+   */
+  async restockOnlineInTransaction({ productVariantId, quantity, reason = null, referenceType = null, referenceId = null, performedBy, session }) {
+    if (!session) {
+      throw new Error(
+        'restockOnlineInTransaction requires a session — call it inside withTransaction(work)'
+      );
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw this.invalid('quantity must be a positive integer');
+    }
+    assertObjectId(productVariantId, 'productVariantId');
+
+    const inventory = await this.inventoryRepository.addToLocation(
+      productVariantId,
+      STOCK_LOCATIONS.ONLINE,
+      quantity,
+      { session }
+    );
+    if (!inventory) {
+      throw this.notFound();
+    }
+
+    await this.recordMovement({
+      inventoryId: String(inventory._id),
+      productVariantId,
+      type: MOVEMENT_TYPES.RETURN_RESTOCK,
+      quantity,
+      toLocation: STOCK_LOCATIONS.ONLINE,
+      reason,
+      referenceType,
+      referenceId,
+      performedBy,
+      session,
+    });
+
+    return inventory;
+  }
+
   async getInventory(productVariantId) {
     assertObjectId(productVariantId, 'productVariantId');
     const doc = await this.inventoryRepository.findByProductVariantId(productVariantId);

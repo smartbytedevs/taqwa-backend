@@ -46,13 +46,14 @@ existence is established; their field-level schemas are NOT yet defined.
 | `OrderItem`         | **Implemented (Phase 07).** IMMUTABLE embedded subdocument of `Order` snapshotting product/variant/price at checkout — NOT a separate collection. |
 | `Payment`           | **Implemented (Phase 08).** Manual-payment record, one per order, with proof snapshot, idempotency, and state machine (see §4.10). |
 | `PaymentMethod`     | **Implemented (Phase 08).** Manual-payment instructions, soft-deactivated, referenced by `Payment` snapshots (see §4.11). |
-| `Return`            | Returns lifecycle (Planned — states reserved, not yet reachable). |
-| `Cancellation`      | Cancellations lifecycle (Planned — cancel is pre-confirmation only in Phase 07). |
+| `Return`            | **Implemented (Phase 10, ADR-0018).** SEPARATE return state machine decoupled from the order machine; item price snapshots; `{ orderId, idempotencyKey }` uniqueness; 1:1 refund link (see §4.12). |
+| `Refund`            | **Implemented (Phase 10, ADR-0018).** Financial record for a COMPLETED return; server-derived amount; `PENDING → PROCESSED \| VOIDED` (see §4.13). |
+| `Cancellation`      | Cancellations lifecycle (Planned — cancel is pre-confirmation only in Phase 07; admin/return cancels are atomic transitions, not separate documents). |
 | `Expense`           | Business expenses. |
 | `AuditLog`          | Audit trail for sensitive administrative actions. |
 | `Notification`      | Email/notification records. |
 | `Setting`           | Application settings. |
-| `CourierShipment`   | Courier-related shipment records (Planned — courier phase). |
+| `CourierShipment`   | **Implemented (Phase 09, ADR-0017).** Courier consignment/shipment records (`src/modules/courier/courierShipment.model.js`). |
 
 ## 3. Conventions (decided)
 
@@ -458,7 +459,81 @@ Indexes:
   `PAYMENT_METHOD_CODE_ALREADY_EXISTS`).
 - `{ isActive: 1, sortOrder: 1 }` — customer listing of ACTIVE methods.
 
-### 4.12 Other entities
+### 4.12 `Return` (implemented — Phase 10, `src/modules/returns/return.model.js`)
+
+A customer return request. It is a **SEPARATE state machine** decoupled from the
+order machine (ADR-0018): the return service never mutates the Order document,
+and the order-level `RETURN_*` states stay reserved. `PENDING → APPROVED |
+REJECTED | CANCELLED`, `APPROVED → COMPLETED | CANCELLED`; side effects
+(restock + refund) happen ONLY at `COMPLETED`.
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `customerId` | ObjectId ref `User` | required; always in the customer-scoped query |
+| `orderId` | ObjectId ref `Order` | required |
+| `returnNumber` | String | unique, `RET-YYYYMMDD-XXXXXX` |
+| `idempotencyKey` | String | required; replay-safe submission |
+| `idempotencyFingerprint` | String | required; same key + different body → `RETURN_IDEMPOTENCY_CONFLICT` |
+| `status` | String | enum `PENDING`/`APPROVED`/`REJECTED`/`COMPLETED`/`CANCELLED`, default `PENDING` |
+| `statusHistory` | `[{ status, at, by, note }]` | required; every transition recorded with the actor |
+| `items` | `[ReturnItem]` | embedded IMMUTABLE price snapshots (`orderItemId`, `productId`, `productVariantId`, `productName`, `sku`, `quantity` ≥ 1, `unitPriceMinorUnits` ≥ 0 integer, `discountMinorUnits` ≥ 0 integer) |
+| `reason` | String | required, ≤ 500 |
+| `notes` | String | ≤ 1000, default null |
+| `refundId` | ObjectId ref `Refund` | default null; set on COMPLETION, never on approval |
+| `approvedBy` / `approvedAt` | ObjectId / Date | set on approve |
+| `rejectedBy` / `rejectedAt` | ObjectId / Date | set on reject |
+| `cancelledBy` / `cancelledAt` | ObjectId / Date | set on cancel |
+| `completedBy` / `completedAt` | ObjectId / Date | set on complete |
+| `createdAt` / `updatedAt` | Date | timestamps |
+
+Indexes:
+
+- `{ orderId: 1, idempotencyKey: 1 }` — **unique**. Submission replay-safety
+  per order; different keys allow multiple DISTINCT returns per order.
+- `{ returnNumber: 1 }` — **unique**. Number-generation race guard (bounded
+  retry on duplicate).
+- `{ customerId: 1, createdAt: -1 }` — customer return history.
+- `{ orderId: 1, createdAt: -1 }`, `{ orderId: 1, status: 1 }` — order history +
+  the availability "claimed" query.
+- `{ status: 1, createdAt: -1 }` — staff/admin listing filters.
+
+### 4.13 `Refund` (implemented — Phase 10, `src/modules/refunds/refund.model.js`)
+
+The financial record for an accepted, COMPLETED return. Auto-created at
+`PENDING` inside the return's `APPROVED → COMPLETED` transaction with a
+server-derived amount (Σ (unitPrice − discount) × quantity from the return's
+embedded snapshots). **Never mutates** the original Payment or Order documents.
+`PENDING → PROCESSED | VOIDED`, both terminal.
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `refundNumber` | String | unique, `RFD-YYYYMMDD-XXXXXX` |
+| `return` | ObjectId ref `Return` | required, **unique** (1:1) |
+| `order` | ObjectId ref `Order` | required |
+| `customer` | ObjectId ref `User` | required |
+| `paymentId` | ObjectId ref `Payment` | verified Payment for `MANUAL` orders; `null` for `COD` |
+| `paymentMethod` | String | enum `MANUAL`/`COD`, required |
+| `amount` | Number | required, `min 0` + integer validator (minor units / paisa) |
+| `status` | String | enum `PENDING`/`PROCESSED`/`VOIDED`, default `PENDING` |
+| `processedBy` / `processedAt` | ObjectId / Date | set on process |
+| `voidedBy` / `voidedAt` | ObjectId / Date | set on void |
+| `note` | String | ≤ 500, default `''` |
+| `statusHistory` | `[{ status, at, by, note }]` | every transition recorded |
+| `deleted` | Boolean | soft-delete guard (`select: false`) |
+| `createdAt` / `updatedAt` | Date | timestamps |
+
+Indexes:
+
+- `{ refundNumber: 1 }` — **unique**. Number-generation race guard.
+- `{ return: 1 }` — **unique** (inline `unique: true` on the field). 1:1 refund
+  per return.
+- `{ status: 1, createdAt: -1 }` — status-filtered listing.
+- `{ order: 1, createdAt: -1 }` — supports the `orderId` list filter (query
+  field is the persisted `order`, NOT `orderId`).
+- `{ customer: 1, createdAt: -1 }` — supports the `customerId` list filter
+  (query field is the persisted `customer`, NOT `customerId`).
+
+### 4.14 Other entities
 
 **Planned — to be finalized per module in their implementing phases.**
 

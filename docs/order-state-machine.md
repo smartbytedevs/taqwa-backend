@@ -107,8 +107,11 @@ Notes:
 
 - Payments (manual payment capture): payments phase — reserved `paymentMethod`
   values beyond `COD` will be added there.
-- Returns (post-fulfillment `RETURN_REQUESTED`/`RETURNED`): returns phase —
-  states already reserved in the model/constants.
+- Returns (post-fulfillment `RETURN_REQUESTED`/`RETURNED`): reserved — the
+  return lifecycle is implemented in **Phase 10** as a SEPARATE return state
+  machine (`docs/return-state-machine.md`, ADR-0018) that never mutates the
+  order machine; the order-level `RETURN_*` states stay reserved and unreachable
+  until a future fulfillment phase.
 - Courier status sync (`SHIPPED`/`DELIVERED`): courier phase — states already
   reserved in the model/constants.
 - Post-fulfillment customer cancellation: future phase — currently only

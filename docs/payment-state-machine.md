@@ -1,6 +1,6 @@
 # Taqwa Backend — Payment State Machine
 
-Status: **Constraints established (Phase 00); machine implemented (Phase 08, ADR-0016); courier/returns transitions reserved for later phases**
+Status: **Constraints established (Phase 00); machine implemented (Phase 08, ADR-0016); return refunds implemented as a SEPARATE refund machine (Phase 10, ADR-0018); courier transitions reserved for later phases**
 
 ## 1. Decided Constraints (Phase 00 — still binding)
 

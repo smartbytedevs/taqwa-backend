@@ -1,6 +1,6 @@
 # Taqwa Backend — RBAC Matrix
 
-Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08)**
+Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08); returns + refunds matrix finalized (Phase 10)**
 
 ## 1. Roles
 
@@ -255,16 +255,69 @@ Notes:
   elevate a CUSTOMER into payment review or a STAFF into payment-method
   management — the stored application role is authoritative (proven by tests).
 
-### 5.6 Other modules
+### 5.6 Returns & Refunds (decided — Phase 10)
+
+Customer return requests on the customer's **own** order (ADR-0018). The return
+surface is `CUSTOMER`-scoped like orders/payments: the service always operates
+on the resources of `req.user.id`, and cross-customer return reads resolve as
+**404 `RETURN_NOT_FOUND`** (never 403). Return review (approve/reject/complete/
+cancel) is `ADMIN`+`STAFF`; refunds (process/void) are `ADMIN`+`STAFF` with no
+customer-facing surface at all. The acting id is always `req.user.id`; body/
+query `customerId`/`status`/`approvedBy`/`performedBy`/`role` are rejected or
+ignored. Restock + refund happen ONLY at return completion, in one transaction.
+
+| Action | Endpoint | Public (no auth) | `CUSTOMER` | `STAFF` | `ADMIN` |
+| ------ | -------- | ---------------- | ---------- | ------- | ------- |
+| Create return request | `POST /api/v1/orders/:orderId/returns` | ❌ | ✅ (own) | ❌ | ❌ |
+| My returns for an order | `GET /api/v1/orders/:orderId/returns` | ❌ | ✅ (own) | ❌ | ❌ |
+| One of my returns | `GET /api/v1/orders/:orderId/returns/:id` | ❌ | ✅ (own) | ❌ | ❌ |
+| Cancel my PENDING return | `POST /api/v1/orders/:orderId/returns/:id/cancel` | ❌ | ✅ (own, PENDING only) | ❌ | ❌ |
+| List returns | `GET /api/v1/admin/returns` | ❌ | ❌ | ✅ | ✅ |
+| One return (admin view) | `GET /api/v1/admin/returns/:id` | ❌ | ❌ | ✅ | ✅ |
+| Approve return | `POST /api/v1/admin/returns/:id/approve` | ❌ | ❌ | ✅ | ✅ |
+| Reject return | `POST /api/v1/admin/returns/:id/reject` | ❌ | ❌ | ✅ | ✅ |
+| Complete return (restock + refund) | `POST /api/v1/admin/returns/:id/complete` | ❌ | ❌ | ✅ | ✅ |
+| Cancel return (admin) | `POST /api/v1/admin/returns/:id/cancel` | ❌ | ❌ | ✅ | ✅ |
+| List refunds | `GET /api/v1/admin/refunds` | ❌ | ❌ | ✅ | ✅ |
+| One refund | `GET /api/v1/admin/refunds/:id` | ❌ | ❌ | ✅ | ✅ |
+| Process refund | `POST /api/v1/admin/refunds/:id/process` | ❌ | ❌ | ✅ | ✅ |
+| Void refund | `POST /api/v1/admin/refunds/:id/void` | ❌ | ❌ | ✅ | ✅ |
+| Edit return items/amounts/status / delete | *(no endpoint — snapshots + state machine only)* | ❌ | ❌ | ❌ | ❌ |
+
+Notes:
+
+- Customer return routes compose `authenticate → resolveCurrentUser →
+  authorizeRoles(ROLES.CUSTOMER)`; the ownership layer (customer id filtering
+  inside `ReturnService`) applies on top. Cross-customer return reads resolve as
+  **404 `RETURN_NOT_FOUND`** (never 403).
+- Staff/admin return + refund routes compose `authenticate → resolveCurrentUser
+  → authorizeRoles(ROLES.ADMIN, ROLES.STAFF)`. The acting id (`approvedBy`,
+  `rejectedBy`, `completedBy`, `cancelledBy`, `processedBy`, `voidedBy`) is
+  always `req.user.id`; body/query `customerId`/`status`/`performedBy`/`role`
+  are rejected or ignored.
+- A JWT `role` claim, `X-Role` header, `?role=` query, or body `role` cannot
+  elevate a CUSTOMER into return review or a STAFF beyond its grants — the
+  stored application role is authoritative.
+- The customer cannot cancel an `APPROVED` (or later) return — only `PENDING`;
+  later states require staff (admin cancel).
+
+### 5.7 Other modules
 
 The per-module permission matrix for the remaining business modules will be
-finalized as each module is implemented (Phase 09+). The route-group mapping in
+finalized as each module is implemented (Phase 11+). The route-group mapping in
 §3 is the enforcement floor and is already exercised by automated tests
 (`tests/unit/auth/`, `tests/integration/me.test.js`,
 `tests/integration/categories.test.js`, `tests/integration/products.test.js`,
 `tests/integration/inventory.test.js`, `tests/integration/cart.test.js`,
 `tests/integration/orders.test.js`, `tests/integration/adminOrders.test.js`,
-`tests/integration/payments.test.js`).
+`tests/integration/payments.test.js`, `tests/unit/returns/`,
+`tests/unit/refunds/`).
+
+Note: the courier module (Phase 09, ADR-0017) is implemented — ADMIN/STAFF
+dispatch/retry/cancel/list shipments and CUSTOMER reads own tracking — but its
+per-module matrix is tracked in `docs/courier-state-machine.md` +
+`docs/api-contract.md`; it will be folded into this file if/when the courier
+phase is fully documented here.
 
 ## 6. Status Summary
 
@@ -279,8 +332,12 @@ finalized as each module is implemented (Phase 09+). The route-group mapping in
   order operations): **decided** (Phase 07).
 - Payments & payment-methods permission matrix (customer-scoped submission +
   ADMIN/STAFF review + ADMIN-only method management): **decided** (Phase 08).
+- Returns & refunds permission matrix (customer-scoped return requests +
+  ADMIN/STAFF review + ADMIN/STAFF refund processing): **decided** (Phase 10).
 - Per-module permission matrix (remaining modules): **planned** (with each business module).
 - Ownership checks (customer-scoped cart/orders): **implemented** (Phase 07, in
   the domain services; cross-customer order reads → 404).
 - Ownership checks (customer-scoped payments): **implemented** (Phase 08, in
   `PaymentService`; cross-customer payment reads/submissions → 404).
+- Ownership checks (customer-scoped returns): **implemented** (Phase 10, in
+  `ReturnService`; cross-customer return reads → 404).
