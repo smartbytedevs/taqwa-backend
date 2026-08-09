@@ -11,7 +11,7 @@ function createStubModel() {
     findById: (...args) => (calls.push(['findById', args]), Promise.resolve('doc')),
     findOne: (...args) => (calls.push(['findOne', args]), Promise.resolve('doc')),
     find: (...args) => (calls.push(['find', args]), Promise.resolve([])),
-    create: (...args) => (calls.push(['create', args]), Promise.resolve('created')),
+    create: (...args) => (calls.push(['create', args]), Promise.resolve(['created'])),
     findByIdAndUpdate: (...args) =>
       (calls.push(['findByIdAndUpdate', args]), Promise.resolve('updated')),
     findByIdAndDelete: (...args) =>
@@ -68,9 +68,10 @@ test('create passes session options through for transactions', async () => {
   const repo = createProductRepository(model);
   const session = { id: 'session-1' };
   const data = { name: 'Premium Abaya', slug: 'premium-abaya' };
-  await repo.create(data, { session });
+  const result = await repo.create(data, { session });
+  assert.equal(result, 'created');
   const call = calls.find(([name]) => name === 'create');
-  assert.equal(call[1][0], data);
+  assert.deepEqual(call[1][0], [data], 'wraps the doc in an array so the session reaches save()');
   assert.deepEqual(call[1][1], { session });
 });
 

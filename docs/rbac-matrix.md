@@ -1,6 +1,6 @@
 # Taqwa Backend — RBAC Matrix
 
-Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08); returns + refunds matrix finalized (Phase 10)**
+Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08); returns + refunds matrix finalized (Phase 10); notifications implemented (Phase 11) as an internal infrastructure module with no HTTP routes**
 
 ## 1. Roles
 

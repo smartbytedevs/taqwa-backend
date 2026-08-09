@@ -30,7 +30,7 @@ function createBaseRepository(model) {
 
     findMany: (filter = {}, options = {}) => model.find(filter, null, options),
 
-    create: (data, options = {}) => model.create(data, options),
+    create: (data, options = {}) => model.create([data], options).then((docs) => docs[0]),
 
     updateById: (id, update, options = {}) =>
       model.findByIdAndUpdate(id, update, {
