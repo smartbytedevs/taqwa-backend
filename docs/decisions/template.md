@@ -45,3 +45,4 @@ Positive and negative implications of the decision.
 | [ADR-0016](./ADR-0016-manual-payment-and-proof-verification.md) | Manual payment & proof verification: payment state machine, payment methods, media upload boundary |
 | [ADR-0017](./ADR-0017-courier-integration.md) | Courier integration (Pathao): shipment state machine, webhook security, COD money handling |
 | [ADR-0018](./ADR-0018-returns-and-refunds.md) | Returns & refunds: separate return machine, item snapshots, idempotency, single completion transaction, server-derived refunds |
+| [ADR-0019](./ADR-0019-notification-and-email-infrastructure.md) | Notification & email infrastructure: provider abstraction, best-effort delivery, notification state machine, event/template registry, dedupe |

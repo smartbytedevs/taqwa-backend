@@ -26,12 +26,14 @@ const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
 const { defaultOrderService } = require('./order.routes');
 const { defaultCourierService } = require('../courier/courier.routes');
+const { defaultNotificationService } = require('../notifications/notification.routes');
 const config = require('../../config');
 
 const defaultAdminOrderService = new AdminOrderService({
   orderRepository: createOrderRepository(Order),
   orderService: defaultOrderService,
   courierService: defaultCourierService,
+  notificationService: defaultNotificationService,
   autoDispatchOnConfirm: config.courier.autoDispatchOnConfirm,
 });
 

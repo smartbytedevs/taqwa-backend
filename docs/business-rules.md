@@ -595,4 +595,63 @@ phase** and MUST NOT be fabricated now:
 | Analytics & profit/loss | Planned — to be finalized in Phase XX |
 | Staff/admin management APIs | Planned — to be finalized in a future users/rbac phase |
 | Courier (Pathao) | **Finalized — Phase 09 (ADR-0017)** |
-| Notifications (email) | Planned — to be finalized in the notifications phase |
+| Notifications (email) | **Finalized — see §15 (Phase 11, ADR-0019)** |
+
+---
+
+## 15. Notifications (email) — Phase 11 (ADR-0019)
+
+Documented rules apply to the implemented transactional email notifications
+(`src/modules/notifications/`, `src/integrations/email/`).
+
+### 15.1 Delivery semantics
+
+- Notifications are **asynchronous/best-effort from the business-operation
+  perspective**: business services call `maybeNotify` AFTER their own
+  transaction has committed, so a notification can never change the outcome of
+  the order/payment operation that triggered it.
+- **A notification failure never fails the underlying business operation.**
+  `createMaybeNotify` catches and logs every error; provider failures are
+  recorded on the `Notification` document (`status: FAILED` + `lastError`)
+  instead of being thrown to the caller.
+- **Disabled notifications are a safe no-op.** `NotificationService` returns
+  `null` when `NOTIFICATIONS_ENABLED=false`; a missing/injected service is also
+  a no-op (`maybeNotify` → `null`).
+
+### 15.2 Recipient resolution
+
+- The recipient is the application `User` record referenced by `userId`. A user
+  **without an email** produces no notification (nothing is persisted) — there
+  is no deliverable address.
+- The email address used is `user.email`; the template `customer` snapshot is
+  `{ name: user.displayName || user.email, email, phone }`.
+
+### 15.3 Template safety
+
+- Templates **must safely escape all dynamic HTML data** before interpolation
+  (`escapeHtml` in `templates/helpers.js`); the shared email shell
+  (`templates/base.js`) also escapes the greeting, title, and subject. Money is
+  integer minor units rendered as BDT (`৳`) by `formatMinorUnits`.
+- Notification **payloads are sanitized safe subsets** built by the business
+  service (e.g. `entityRef`, `orderNumber`, `transactionReference`,
+  `amountMinorUnits`, `note`) — never JWT/token material or credentials.
+
+### 15.4 Deduplication
+
+- Dedupe is **recipient + event + entity + time-window** based: an identical
+  `{ recipient, eventType, entityRef }` notification created inside
+  `dedupeWindowMs` (default 1 hour) is skipped. Backed by the
+  `{ recipient: 1, eventType: 1, entityRef: 1, createdAt: -1 }` index.
+- This is **defense-in-depth**: business-level idempotency (checkout/payment
+  `Idempotency-Key`) short-circuits before any notification is emitted, so
+  retried requests do not re-notify. Dedupe is window-based, not a durable
+  event-idempotency system.
+
+### 15.5 Provider configuration
+
+- `EMAIL_PROVIDER=mock` (default) is the in-memory development/test provider;
+  `EMAIL_PROVIDER=smtp` is the production provider. SMTP requires `EMAIL_HOST`
+  and `EMAIL_FROM` at first send — missing credentials signal `NOT_CONFIGURED`
+  (recorded on the Notification, never a boot failure).
+- Provider credentials come **only from configuration** (`.env` / `.env.example`)
+  and are never logged or echoed in responses.

@@ -13,6 +13,8 @@ const {
   PAYMENT_MESSAGES,
 } = require('./payment.constants');
 const { ORDER_STATUSES } = require('../orders/order.constants');
+const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
+const { createMaybeNotify } = require('../notifications/notification.service');
 
 const ORDER_MANUAL_METHOD = 'MANUAL';
 
@@ -40,6 +42,7 @@ class PaymentService {
     paymentMethodRepository,
     orderRepository,
     mediaService,
+    notificationService = null,
     runTransaction = withTransaction,
   }) {
     if (!paymentRepository || typeof paymentRepository.conditionalTransition !== 'function') {
@@ -59,6 +62,8 @@ class PaymentService {
     this.paymentMethodRepository = paymentMethodRepository;
     this.orderRepository = orderRepository;
     this.mediaService = mediaService;
+    this.notificationService = notificationService;
+    this.maybeNotify = createMaybeNotify(notificationService);
     this.runTransaction = runTransaction;
   }
 
@@ -167,6 +172,44 @@ class PaymentService {
   }
 
   /**
+   * Sanitized notification payload for a payment submission (Phase 11,
+   * ADR-0019). Built from the payment doc + the already-loaded order — the
+   * templates only ever see these safe fields.
+   */
+  buildPaymentNotificationData(order, payment) {
+    return {
+      entityRef: String(payment._id),
+      order: { orderNumber: payment.orderNumber || (order && order.orderNumber) || null },
+      payment: {
+        transactionReference: payment.transactionReference || null,
+        amountMinorUnits:
+          payment.submittedAmountMinorUnits != null
+            ? payment.submittedAmountMinorUnits
+            : payment.expectedAmountMinorUnits,
+      },
+    };
+  }
+
+  /**
+   * Notification payload for verify/reject. Uses the order number denormalized
+   * onto the payment doc so the decision path never queries the order.
+   */
+  buildPaymentDecisionNotificationData(payment, note) {
+    return {
+      entityRef: String(payment._id),
+      order: { orderNumber: payment.orderNumber || null },
+      payment: {
+        transactionReference: payment.transactionReference || null,
+        amountMinorUnits:
+          payment.submittedAmountMinorUnits != null
+            ? payment.submittedAmountMinorUnits
+            : payment.expectedAmountMinorUnits,
+      },
+      note: note || null,
+    };
+  }
+
+  /**
    * SUBMIT (customer, own order). Returns `{ payment, created }` where
    * `created` is true only when a brand-new payment record was created.
    */
@@ -233,6 +276,7 @@ class PaymentService {
             {
               $set: {
                 status: PAYMENT_STATUSES.SUBMITTED,
+                orderNumber: order.orderNumber,
                 paymentMethodId: method._id,
                 paymentMethodSnapshot: this.buildSnapshot(method),
                 transactionReference: value.transactionReference,
@@ -259,6 +303,11 @@ class PaymentService {
           return doc;
         });
         this.bestEffortDelete(existing.proof);
+        await this.maybeNotify({
+          userId: customerId,
+          eventType: NOTIFICATION_EVENT_TYPES.PAYMENT_SUBMITTED,
+          data: this.buildPaymentNotificationData(order, updated),
+        });
         return { payment: serializeCustomerPayment(updated), created: false };
       } catch (err) {
         this.bestEffortDelete(media);
@@ -274,6 +323,7 @@ class PaymentService {
         const created = await this.paymentRepository.create(
           {
             orderId,
+            orderNumber: order.orderNumber,
             customerId,
             paymentMethodId: method._id,
             paymentMethodSnapshot: this.buildSnapshot(method),
@@ -297,6 +347,11 @@ class PaymentService {
           { session }
         );
         return created;
+      });
+      await this.maybeNotify({
+        userId: customerId,
+        eventType: NOTIFICATION_EVENT_TYPES.PAYMENT_SUBMITTED,
+        data: this.buildPaymentNotificationData(order, payment),
       });
       return { payment: serializeCustomerPayment(payment), created: true };
     } catch (err) {
@@ -462,6 +517,11 @@ class PaymentService {
     if (!updated) {
       throw this.invalidState();
     }
+    await this.maybeNotify({
+      userId: String(existing.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.PAYMENT_VERIFIED,
+      data: this.buildPaymentDecisionNotificationData(updated, note),
+    });
     return serializeAdminPayment(updated);
   }
 
@@ -500,6 +560,11 @@ class PaymentService {
     if (!updated) {
       throw this.invalidState();
     }
+    await this.maybeNotify({
+      userId: String(existing.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.PAYMENT_REJECTED,
+      data: this.buildPaymentDecisionNotificationData(updated, note),
+    });
     return serializeAdminPayment(updated);
   }
 }

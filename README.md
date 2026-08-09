@@ -5,13 +5,27 @@ jewelry, baby dresses, girls' fashion, and accessories.
 
 ## Status
 
-**Phase 10 — Returns + Refunds: customers request returns on their own orders
-(idempotent, replay-safe submissions with server-derived eligibility and item
-price snapshots); STAFF/ADMIN approve/reject/cancel and complete returns in ONE
-transaction that restocks ONLINE stock (`RETURN_RESTOCK` ledger movement) and
-auto-creates a SERVER-DERIVED refund at PENDING; STAFF/ADMIN then process or
-void the refund. The return machine is a SEPARATE state machine (ADR-0018);
-order-level RETURN_REQUESTED/RETURNED stay reserved.**
+**Phase 11 — Notification & Email Infrastructure: transactional customer email
+notifications wired onto the order and payment lifecycles. Business services
+emit events through a provider-agnostic EmailProvider abstraction (mock in
+development/tests, dependency-free SMTP in production) via a best-effort
+NotificationService that NEVER fails the underlying business operation; every
+message is a durable audit record (`QUEUED → SENT | FAILED | SKIPPED`) with
+within-window deduplication. 8 event types are wired (ORDER_PLACED / ORDER_
+CONFIRMED / ORDER_PROCESSING / ORDER_REJECTED / ORDER_CANCELLED / PAYMENT_
+SUBMITTED / PAYMENT_VERIFIED / PAYMENT_REJECTED); courier/return/refund event
+templates are reserved for future phases (ADR-0019).**
+Phase 10 adds the **Returns + Refunds** modules (`src/modules/returns/`,
+`src/modules/refunds/`): customers request returns on their own orders
+(replay-safe `{ orderId, idempotencyKey }` submissions; eligibility is
+server-derived — own order, CONFIRMED/PROCESSING, within 30 days of
+`order.createdAt`); STAFF/ADMIN approve/reject/cancel returns and complete them
+in ONE transaction that restocks each line ONLINE (`RETURN_RESTOCK`) and
+auto-creates the refund at PENDING with a SERVER-DERIVED amount from immutable
+item snapshots (no delivery-fee refunds); STAFF/ADMIN then process or void the
+refund (`PENDING → PROCESSED | VOIDED`). Per-item availability plus the unique
+compound index prevent double-claim and replay. See `docs/return-state-machine.md`
+and `docs/decisions/ADR-0018-returns-and-refunds.md`.
 The database connection layer, fail-fast startup, graceful shutdown, and
 repository infrastructure are in place (Phase 01), plus the
 authentication/authorization security foundation (Phase 02: the backend is a
@@ -77,8 +91,8 @@ item snapshots (no delivery-fee refunds); STAFF/ADMIN then process or void the
 refund (`PENDING → PROCESSED | VOIDED`). Per-item availability plus the unique
 compound index prevent double-claim and replay. See `docs/return-state-machine.md`
 and `docs/decisions/ADR-0018-returns-and-refunds.md`.
-Fulfillment (dispatch from confirmed orders), email, and payment gateways remain
-future phases.
+Fulfillment (dispatch from confirmed orders) and payment gateways remain future
+phases.
 
 ## Stack
 
@@ -86,7 +100,7 @@ future phases.
 - Mongoose · MongoDB Atlas
 - `jose` — JWT verification + JWKS (caching/rotation)
 - Cloudinary (media adapter — Phase 08); Pathao (courier adapter — Phase 09);
-  email provider (planned integration)
+  email (provider abstraction — Phase 11: mock + dependency-free SMTP)
 
 ## Quick Start
 
@@ -138,9 +152,11 @@ src/
     cart/                Server-side per-customer cart
     orders/              Orders, checkout, order state machine
     payments/            Manual payments, payment methods, proof verification
+    notifications/       Notification orchestration + email templates (Phase 11)
     ...                  Feature/domain modules (future phases)
   integrations/
     auth/                JWT verification + identity mapping (Better Auth JWKS)
+    email/               Email provider abstraction (mock + SMTP, Phase 11)
     media/               Media abstraction (interface + Cloudinary adapter)
     ...                  External provider adapters (future phases)
   utils/                 Shared helpers

@@ -65,7 +65,21 @@ function submission(overrides = {}) {
   };
 }
 
-function createHarness({ orders = [], paymentMethods = [], payments = [], failUploads = false } = {}) {
+/**
+ * Captures every maybeNotify call so tests can assert the Phase 11
+ * notification wiring without a real NotificationService.
+ */
+function createCapturingNotificationService(events = []) {
+  return {
+    events,
+    async notify({ userId, eventType, data }) {
+      events.push({ userId, eventType, data });
+      return { _id: `n-${events.length}` };
+    },
+  };
+}
+
+function createHarness({ orders = [], paymentMethods = [], payments = [], failUploads = false, notifications = [] } = {}) {
   const uploads = [];
   const deleted = [];
   const orderCalls = [];
@@ -102,9 +116,10 @@ function createHarness({ orders = [], paymentMethods = [], payments = [], failUp
     paymentMethodRepository: paymentMethodRepo,
     orderRepository,
     mediaService,
+    notificationService: createCapturingNotificationService(notifications),
     runTransaction: async (fn) => fn({}),
   });
-  return { service, paymentRepo, paymentMethodRepo, orderCalls, uploads, deleted };
+  return { service, paymentRepo, paymentMethodRepo, orderCalls, uploads, deleted, notifications };
 }
 
 test('constructor requires a conforming media service and repositories', () => {
@@ -503,4 +518,96 @@ test('invalid state transitions from the repository return PAYMENT_INVALID_STATE
     () => service.verifyPayment({ paymentId: id, performedBy: STAFF }),
     (err) => err.statusCode === 409 && err.code === ERROR_CODES.PAYMENT_INVALID_STATE
   );
+});
+
+test('submitPayment emits PAYMENT_SUBMITTED with a sanitized payload', async () => {
+  const { service, notifications, paymentRepo } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod()],
+  });
+  await service.submitPayment(submission());
+  assert.equal(notifications.length, 1);
+  const n = notifications[0];
+  assert.equal(n.userId, CUSTOMER);
+  assert.equal(n.eventType, 'PAYMENT_SUBMITTED');
+  assert.equal(n.data.entityRef, String(paymentRepo.docs[0]._id));
+  assert.deepEqual(n.data.order, { orderNumber: 'TAQ-20260808-000001' });
+  assert.equal(n.data.payment.transactionReference, 'REF-1');
+  assert.equal(n.data.payment.amountMinorUnits, 248000);
+  assert.ok(!Object.prototype.hasOwnProperty.call(n.data, 'notes'), 'payload is sanitized');
+});
+
+test('resubmission after a rejection emits PAYMENT_SUBMITTED with the updated reference', async () => {
+  const { service, notifications, paymentRepo } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod()],
+  });
+  await service.submitPayment(submission());
+  await service.rejectPayment({ paymentId: paymentRepo.docs[0]._id, performedBy: STAFF });
+  await service.submitPayment(
+    submission({
+      idempotencyKey: 'key-2',
+      value: { ...submission().value, transactionReference: 'REF-2' },
+    })
+  );
+
+  assert.equal(notifications.length, 3, 'SUBMITTED + REJECTED + SUBMITTED');
+  assert.equal(notifications[1].eventType, 'PAYMENT_REJECTED');
+  assert.equal(notifications[2].eventType, 'PAYMENT_SUBMITTED');
+  assert.equal(notifications[2].data.payment.transactionReference, 'REF-2');
+  assert.equal(
+    notifications[2].data.entityRef,
+    notifications[0].data.entityRef,
+    'resubmission reuses the same payment document'
+  );
+});
+
+test('verifyPayment emits PAYMENT_VERIFIED with the staff note, without querying the order', async () => {
+  const { service, notifications, paymentRepo, orderCalls } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod()],
+  });
+  await service.submitPayment(submission());
+  const id = paymentRepo.docs[0]._id;
+
+  const callsBefore = orderCalls.length;
+  await service.verifyPayment({ paymentId: id, performedBy: STAFF, note: 'looks good' });
+  assert.equal(orderCalls.length, callsBefore, 'verification must not query the order');
+
+  assert.equal(notifications.length, 2);
+  const n = notifications[1];
+  assert.equal(n.eventType, 'PAYMENT_VERIFIED');
+  assert.equal(n.userId, CUSTOMER);
+  assert.equal(n.data.note, 'looks good');
+  assert.deepEqual(n.data.order, { orderNumber: 'TAQ-20260808-000001' });
+  assert.equal(n.data.payment.amountMinorUnits, 248000);
+});
+
+test('rejectPayment emits PAYMENT_REJECTED with the staff note', async () => {
+  const { service, notifications, paymentRepo } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod()],
+  });
+  await service.submitPayment(submission());
+  const id = paymentRepo.docs[0]._id;
+  await service.rejectPayment({ paymentId: id, performedBy: STAFF, note: 'unclear proof' });
+
+  assert.equal(notifications.length, 2);
+  const n = notifications[1];
+  assert.equal(n.eventType, 'PAYMENT_REJECTED');
+  assert.equal(n.userId, CUSTOMER);
+  assert.equal(n.data.note, 'unclear proof');
+  assert.equal(n.data.order.orderNumber, 'TAQ-20260808-000001');
+});
+
+test('idempotent verify does not re-notify on the same payment', async () => {
+  const { service, notifications, paymentRepo } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod()],
+  });
+  await service.submitPayment(submission());
+  const id = paymentRepo.docs[0]._id;
+  await service.verifyPayment({ paymentId: id, performedBy: STAFF });
+  await service.verifyPayment({ paymentId: id, performedBy: STAFF }); // idempotent short-circuit
+  assert.equal(notifications.length, 2, 'no duplicate PAYMENT_VERIFIED');
 });

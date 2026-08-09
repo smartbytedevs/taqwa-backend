@@ -1345,7 +1345,7 @@ return-completion).
 | Analytics | `/api/v1/admin/analytics*` | Phase XX |
 | Staff/admin management | `/api/v1/admin/users*` | Phase XX |
 | Courier | `/api/v1/admin/orders/:orderId/courier/*`, `/api/v1/admin/shipments*`, `/api/v1/orders/:orderId/tracking`, `/api/v1/webhooks/pathao` | **Implemented (Phase 09)** — see the Courier section above |
-| Notifications | `/api/v1/admin/notifications*` | Phase XX |
+| Notifications | — (no HTTP routes) | **Implemented (Phase 11)** as an INTERNAL infrastructure module — see note below |
 | Settings / audit logs | `/api/v1/admin/settings*`, `/api/v1/admin/audit-logs*` | Phase XX |
 
 The inventory group is **implemented (Phase 06)** at `/api/v1/inventory` — all
@@ -1367,6 +1367,15 @@ The returns and refunds groups are **implemented (Phase 10, ADR-0018)** at
 Returns / Refunds sections above. Order-level `RETURN_REQUESTED` / `RETURNED`
 states remain reserved for a future fulfillment phase; the return lifecycle is
 a separate document state machine.
+
+Notifications/email (Phase 11, ADR-0019) is an **internal infrastructure
+module** and exposes **NO HTTP notification routes** — there is no
+`/api/v1/admin/notifications*`, no customer notification-management endpoint,
+and no customer notification center. Notification delivery is triggered
+internally by business services (`maybeNotify` after a committed order/payment
+operation) and delivered through the configurable email provider (mock in
+development/tests, SMTP in production). The `Notification` collection is an
+audit/retry record; a customer-facing inbox is future work.
 
 Each protected group mounts with `authenticate` + `resolveCurrentUser` + the
 route-group roles from `docs/rbac-matrix.md`. Exact paths, parameters,

@@ -51,7 +51,7 @@ existence is established; their field-level schemas are NOT yet defined.
 | `Cancellation`      | Cancellations lifecycle (Planned — cancel is pre-confirmation only in Phase 07; admin/return cancels are atomic transitions, not separate documents). |
 | `Expense`           | Business expenses. |
 | `AuditLog`          | Audit trail for sensitive administrative actions. |
-| `Notification`      | Email/notification records. |
+| `Notification`      | **Implemented (Phase 11, ADR-0019).** One audit record per best-effort customer-facing email; `QUEUED → SENT \| FAILED \| SKIPPED` (see §4.14). |
 | `Setting`           | Application settings. |
 | `CourierShipment`   | **Implemented (Phase 09, ADR-0017).** Courier consignment/shipment records (`src/modules/courier/courierShipment.model.js`). |
 
@@ -533,7 +533,45 @@ Indexes:
 - `{ customer: 1, createdAt: -1 }` — supports the `customerId` list filter
   (query field is the persisted `customer`, NOT `customerId`).
 
-### 4.14 Other entities
+### 4.14 `Notification` (implemented — Phase 11, `src/modules/notifications/notification.model.js`)
+
+One audit record per best-effort customer-facing message (today: transactional
+email). Created by business services at a real domain event and updated in place
+as the email provider accepts or rejects it. Delivery is **best-effort**:
+`status` starts `QUEUED` (the retry safety net — persisted BEFORE the send
+attempt), then `SENT` / `FAILED` / `SKIPPED`. `payload` is a sanitized snapshot
+of the event data (never secrets — the callers build safe subsets) so a
+notification is re-renderable/auditable later. The triggering entity is
+referenced by the string `entityRef` (e.g. an order/payment id) — there is NO
+ObjectId relation to the Order/Payment/Return/Refund collections.
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `recipient` | ObjectId ref `User` | required — the notification recipient |
+| `channel` | String | required, enum `EMAIL`, default `EMAIL` |
+| `eventType` | String | required, enum `NOTIFICATION_EVENT_TYPES` (17 values) |
+| `templateKey` | String | required, trim — template registry key |
+| `entityRef` | String | default `null`, trim, ≤ 128 — stable per-event identifier (e.g. order/payment id); used for within-window dedupe + audits |
+| `payload` | Mixed | default `{}` — sanitized event snapshot (safe subsets only, no secrets) |
+| `status` | String | required, enum `QUEUED`/`SENT`/`FAILED`/`SKIPPED`, default `QUEUED` |
+| `attempts` | Number | required, default `0`, `min 0` — send attempts |
+| `lastAttemptAt` | Date | default `null` |
+| `lastError` | `{ code, message }` subdoc | default `null`; `_id: false`; `code` String default `null` trim; `message` String default `null` trim ≤ 500 |
+| `provider` | String | default `null`, trim — provider label (`smtp`/`mock`) |
+| `providerRef` | String | default `null`, trim — provider message-id for troubleshooting |
+| `deliveredAt` | Date | default `null` |
+| `createdAt` / `updatedAt` | Date | timestamps |
+
+Indexes:
+
+- `{ recipient: 1, createdAt: -1 }` — customer notification history (future
+  customer-facing inbox).
+- `{ status: 1, lastAttemptAt: 1 }` — retry scans for a future retry worker
+  (failed/queued notifications oldest first).
+- `{ recipient: 1, eventType: 1, entityRef: 1, createdAt: -1 }` — within-window
+  deduplication for identical `{ recipient, eventType, entityRef }`.
+
+### 4.15 Other entities
 
 **Planned — to be finalized per module in their implementing phases.**
 

@@ -15,6 +15,8 @@ const {
   DELIVERY_FEES_MINOR_UNITS,
   ORDER_LIMITS,
 } = require('./order.constants');
+const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
+const { createMaybeNotify } = require('../notifications/notification.service');
 
 /**
  * Order business logic — customer surface (Phase 07, ADR-0015).
@@ -42,6 +44,7 @@ class OrderService {
     variantRepository,
     reservationService,
     courierService = null,
+    notificationService = null,
     runTransaction = withTransaction,
   }) {
     if (!orderRepository || typeof orderRepository.transitionStatus !== 'function') {
@@ -72,6 +75,8 @@ class OrderService {
     this.variantRepository = variantRepository;
     this.reservationService = reservationService;
     this.courierService = courierService;
+    this.notificationService = notificationService;
+    this.maybeNotify = createMaybeNotify(notificationService);
     this.runTransaction = runTransaction;
   }
 
@@ -89,6 +94,30 @@ class OrderService {
     } catch (err) {
       console.error('[courier] cancel for order failed', { orderId, error: err.message });
     }
+  }
+
+  /**
+   * Sanitized notification payload for an order (Phase 11, ADR-0019). Builds a
+   * SAFE subset of the order document — order templates only ever see these
+   * fields, never the raw mongoose doc (no internal refs, no reservations).
+   */
+  buildOrderNotificationData(order) {
+    return {
+      entityRef: String(order._id),
+      order: {
+        orderNumber: order.orderNumber,
+        status: order.status,
+        paymentMethod: order.paymentMethod,
+        grandTotalMinorUnits: order.totals ? order.totals.grandTotalMinorUnits : null,
+        deliveryFeeMinorUnits: order.totals ? order.totals.deliveryFeeMinorUnits : null,
+        items: (order.items || []).map((item) => ({
+          productName: item.productName,
+          quantity: item.quantity,
+          lineTotalMinorUnits: item.lineTotalMinorUnits,
+        })),
+        delivery: order.delivery ? { address: order.delivery.address } : null,
+      },
+    };
   }
 
   orderNotFound() {
@@ -321,6 +350,14 @@ class OrderService {
       return { order: updated || order, isRetry: false };
     });
 
+    if (!outcome.isRetry) {
+      await this.maybeNotify({
+        userId: customerId,
+        eventType: NOTIFICATION_EVENT_TYPES.ORDER_PLACED,
+        data: this.buildOrderNotificationData(outcome.order),
+      });
+    }
+
     return {
       order: serializeCustomerOrder(outcome.order),
       isRetry: outcome.isRetry,
@@ -519,6 +556,11 @@ class OrderService {
     });
 
     await this.maybeCancelCourierShipment({ orderId, performedBy });
+    await this.maybeNotify({
+      userId: customerId,
+      eventType: NOTIFICATION_EVENT_TYPES.ORDER_CANCELLED,
+      data: this.buildOrderNotificationData(updated),
+    });
     return serializeCustomerOrder(updated);
   }
 

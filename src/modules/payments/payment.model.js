@@ -63,6 +63,11 @@ const paymentSchema = new Schema(
       ref: 'Order',
       required: true,
     },
+    orderNumber: {
+      type: String,
+      required: true,
+      trim: true,
+    },
     customerId: {
       type: Schema.Types.ObjectId,
       ref: 'User',

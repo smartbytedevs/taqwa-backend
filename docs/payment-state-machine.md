@@ -1,6 +1,6 @@
 # Taqwa Backend — Payment State Machine
 
-Status: **Constraints established (Phase 00); machine implemented (Phase 08, ADR-0016); return refunds implemented as a SEPARATE refund machine (Phase 10, ADR-0018); courier transitions reserved for later phases**
+Status: **Constraints established (Phase 00); machine implemented (Phase 08, ADR-0016); return refunds implemented as a SEPARATE refund machine (Phase 10, ADR-0018); payment notification side-effects wired (Phase 11, ADR-0019); courier transitions reserved for later phases**
 
 ## 1. Decided Constraints (Phase 00 — still binding)
 
@@ -83,8 +83,13 @@ Notes:
   `400 INVALID_PAYMENT_AMOUNT`.
 - **No auto side-effects on verify**: the order stays in `PENDING`/`CONFIRMED`
   exactly as it was. Confirming the order remains an explicit staff/admin
-  action (order state machine), and courier/notification side-effects are
-  future-phase work.
+  action (order state machine), and courier side-effects remain future-phase
+  work. Since Phase 11 (ADR-0019), the payment lifecycle DOES emit best-effort
+  notification events through the notification abstraction after the
+  transaction commits: `PAYMENT_SUBMITTED` (submit and resubmission),
+  `PAYMENT_VERIFIED` (verify), and `PAYMENT_REJECTED` (reject). Notifications
+  are delivered asynchronously/best-effort (`maybeNotify` after commit) and can
+  never fail or roll back the payment operation.
 - **Reference reuse guard**: a `transactionReference` may not be reused across
   two DIFFERENT orders with the same payment method while any active (non-
   `REJECTED`) payment holds it → `409 PAYMENT_IDEMPOTENCY_CONFLICT`. Reusing the

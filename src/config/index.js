@@ -19,6 +19,9 @@ loadEnvFile();
 const RECONCILE_INTERVAL_MIN_MS = 1000;
 const RECONCILE_INTERVAL_DEFAULT_MS = 15 * 60 * 1000;
 
+const EMAIL_PORT = Number.parseInt(process.env.EMAIL_PORT, 10) || 587;
+const NOTIFICATIONS_DEDUPE_WINDOW_DEFAULT_MS = 60 * 60 * 1000;
+
 /**
  * Parses COURIER_RECONCILE_INTERVAL_MS into a safe positive integer. Missing,
  * non-integer, out-of-range, or below-the-floor values fall back to the
@@ -144,11 +147,38 @@ const config = {
   },
 
   email: {
+    // Provider selection: 'mock' (deterministic, in-memory — used by
+    // development and the test suite) or 'smtp'. Production MUST set
+    // EMAIL_PROVIDER=smtp explicitly; running production on 'mock' emits a
+    // loud warning.
+    provider: process.env.EMAIL_PROVIDER || 'mock',
     host: process.env.EMAIL_HOST || '',
-    port: process.env.EMAIL_PORT || '',
+    port: EMAIL_PORT,
     user: process.env.EMAIL_USER || '',
     password: process.env.EMAIL_PASSWORD || '',
     from: process.env.EMAIL_FROM || '',
+    // Outbound SMTP timeout (ms) for connect + per-command round trips.
+    timeoutMs: Number.parseInt(process.env.EMAIL_TIMEOUT_MS, 10) || 15000,
+    // Implicit-TLS (SMTPS, port 465) vs. opportunistic STARTTLS (587).
+    // Defaults to true only when EMAIL_PORT is 465; EMAIL_SECURE overrides.
+    secure:
+      process.env.EMAIL_SECURE !== undefined && process.env.EMAIL_SECURE !== ''
+        ? (process.env.EMAIL_SECURE || 'false').toLowerCase() === 'true'
+        : EMAIL_PORT === 465,
+  },
+
+  notifications: {
+    // Master switch for customer notifications (Phase 11, ADR-0019). When
+    // disabled the NotificationService is a no-op and business flows run
+    // exactly as they did before Phase 11.
+    enabled:
+      (process.env.NOTIFICATIONS_ENABLED || 'true').toLowerCase() === 'true',
+    // Within-window deduplication: identical { recipient, eventType, entityRef }
+    // notifications created inside this window are skipped (defense-in-depth on
+    // top of the business services' own idempotency short-circuits).
+    dedupeWindowMs:
+      Number.parseInt(process.env.NOTIFICATIONS_DEDUPE_WINDOW_MS, 10) ||
+      NOTIFICATIONS_DEDUPE_WINDOW_DEFAULT_MS,
   },
 };
 
@@ -183,6 +213,27 @@ function validate() {
   if (isProd && config.courier.provider === 'mock') {
     console.warn(
       '[config] COURIER_PROVIDER=mock is active in production. No real courier orders will be created.'
+    );
+  }
+
+  if (config.email.provider === 'smtp') {
+    const smtpMissing = [];
+    if (!config.email.host) smtpMissing.push('EMAIL_HOST');
+    if (!config.email.from) smtpMissing.push('EMAIL_FROM');
+    if (smtpMissing.length > 0) {
+      if (isProd) {
+        throw new Error(`EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}`);
+      }
+      if (!isTest) {
+        console.warn(
+          `[config] EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}. See .env.example.`
+        );
+      }
+    }
+  }
+  if (isProd && config.email.provider === 'mock') {
+    console.warn(
+      '[config] EMAIL_PROVIDER=mock is active in production. No real emails will be sent.'
     );
   }
 

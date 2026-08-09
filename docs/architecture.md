@@ -1,6 +1,6 @@
 # Taqwa Backend — Architecture
 
-Status: **Approved (Phase 10 — Returns + Refunds on the Phase 07 order / Phase 08 payment foundation: customer return requests on own orders with server-derived eligibility and replay-safe idempotency, item price snapshots, per-item availability dedup, STAFF/ADMIN approve/reject/cancel, and completion in ONE transaction that restocks ONLINE stock and auto-creates a server-derived PENDING refund; the return machine is a SEPARATE state machine decoupled from the order machine — ADR-0018)**
+Status: **Approved (Phase 11 — Notification & Email Infrastructure on the Phase 10 foundation: a provider-agnostic EmailProvider abstraction with a dependency-free SMTP client and an in-memory mock (ADR-0004), a best-effort NotificationService that business services call AFTER their own committed transactions so delivery NEVER fails the business operation, durable Notification audit records with a `QUEUED → SENT | FAILED | SKIPPED` machine, within-window deduplication, and 8 wired order/payment events with courier/return/refund templates reserved — ADR-0019; Phase 10 added Returns + Refunds on the Phase 07 order / Phase 08 payment foundation: server-derived eligibility, item price snapshots, replay-safe idempotency, one completion transaction that restocks ONLINE stock and auto-creates a PENDING refund — ADR-0018)**
 
 This document is the source of truth for the Taqwa backend architecture. Future
 development phases MUST follow these decisions. Changes to the architecture
@@ -30,7 +30,7 @@ require an Architecture Decision Record (see `docs/decisions/`) and approval.
 | Database     | MongoDB Atlas                   |
 | Media        | Cloudinary                      |
 | Courier      | Pathao                          |
-| Email        | External email provider         |
+| Email        | SMTP via `net`/`tls`/`crypto` (mock in dev/tests) — Phase 11 |
 | Deployment   | Vercel (separate frontend/backend deployments) |
 
 ## 3. Critical Principle: Backend/Frontend Independence
@@ -170,9 +170,11 @@ taqwa-backend/
 │   ├── middlewares/           # Cross-cutting middleware (auth, rbac, errors, ...)
 │   ├── modules/
 │   │   ├── base/              # Shared building blocks (base.repository.js)
+│   │   ├── notifications/     # Notification orchestration + email templates (Phase 11)
 │   │   └── ...                # Feature/domain modules (one folder per domain)
 │   ├── integrations/          # External provider adapters (Pathao, Cloudinary, email)
-│   │   └── auth/              # JWT verification + identity mapping (Better Auth JWKS)
+│   │   ├── auth/              # JWT verification + identity mapping (Better Auth JWKS)
+│   │   ├── email/             # Email provider abstraction: mock + SMTP (Phase 11)
 │   ├── utils/                 # Shared helpers
 │   └── docs/                  # Developer notes co-located with code
 │
@@ -394,8 +396,12 @@ consignment dispatch, webhook signature verification, status reconciliation,
 idempotent cancel) landed in Phase 09 (ADR-0017); the `returns` and `refunds`
 modules (customer return requests with idempotency + item snapshots, STAFF/
 ADMIN approve/reject/cancel/complete, and refund process/void) landed in
-Phase 10 (ADR-0018). The remaining business
-modules are not implemented yet.
+Phase 10 (ADR-0018); the `notifications` module (Notification audit records,
+NotificationService orchestration, event-type template registry) and the `email`
+integration (EmailProvider abstraction: in-memory mock + dependency-free SMTP
+client, ADR-0004/ADR-0019) landed in Phase 11. The remaining business
+modules (customers, expenses, analytics, auditLogs, settings) are not
+implemented yet.
 
 ## 11. API Convention
 
@@ -543,8 +549,8 @@ JavaScript:
   401), it does not block the server from running.
 - `AUTO_PROVISION_CUSTOMERS` (Phase 03+, default `true`) controls application
   user auto-provisioning for unknown authenticated identities.
-- Future integrations (Pathao, Cloudinary, email) remain optional until their
-  phases tighten validation.
+- Cloudinary (media) remains a planned integration; Pathao (Phase 09) and email
+  (Phase 11) are implemented with their phases' validation tightened.
 
 ## 15. Planned / Not Yet Implemented
 
@@ -563,8 +569,13 @@ submission and STAFF/ADMIN verify/reject (Phase 08), the Courier module
 idempotent cancel — Phase 09, ADR-0017), and the Returns + Refunds modules
 (customer return requests, item snapshots, idempotent/duplicate prevention,
 STAFF/ADMIN approve/reject/cancel/complete with restock + server-derived
-refund in one transaction, refund process/void — Phase 10, ADR-0018) are
-implemented. The following business domains are intentionally NOT implemented
+refund in one transaction, refund process/void — Phase 10, ADR-0018), and the
+Notification + Email infrastructure (best-effort transactional email via a
+provider-agnostic EmailProvider abstraction with in-memory mock and
+dependency-free SMTP providers, NotificationService orchestration, durable
+Notification audit records with a `QUEUED → SENT | FAILED | SKIPPED` machine,
+within-window deduplication, and wired order/payment events — Phase 11,
+ADR-0019) are implemented. The following business domains are intentionally NOT implemented
 and belong to later phases: **online payment gateways / webhooks / automatic
 verification** (payment is deliberately manual-proof + COD only — the payment
 state machine has no gateway or webhook surface), **order-level return
@@ -574,6 +585,9 @@ returns live in their own SEPARATE machine, ADR-0018), **fulfillment**
 released on cancel/reject, never auto-expired, and consumed at a future
 fulfillment step), customers (profile extension), analytics, expenses,
 admin/staff management APIs, and the remaining business models/schemas.
+Courier (SHIPMENT_DISPATCHED / ORDER_DELIVERED), return (RETURN_*), and refund
+(REFUND_*) notification events are DECLARED with templates but not yet wired to
+any business trigger.
 Reservations are referenced from orders via `referenceType: 'ORDER'` /
 `referenceId: orderId`.
 

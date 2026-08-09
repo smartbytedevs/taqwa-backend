@@ -5,6 +5,8 @@ const { serializeAdminOrder } = require('./order.serializer');
 const { normalizePagination } = require('../../utils/pagination');
 const { canTransition } = require('./order.state-machine');
 const { ORDER_STATUSES, REACHABLE_ORDER_STATUSES } = require('./order.constants');
+const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
+const { createMaybeNotify } = require('../notifications/notification.service');
 
 /**
  * Admin/Staff order business logic (Phase 07, ADR-0015).
@@ -20,6 +22,7 @@ class AdminOrderService {
     orderRepository,
     orderService,
     courierService = null,
+    notificationService = null,
     autoDispatchOnConfirm = false,
   }) {
     if (!orderRepository || typeof orderRepository.findMany !== 'function') {
@@ -31,6 +34,8 @@ class AdminOrderService {
     this.orderRepository = orderRepository;
     this.orderService = orderService;
     this.courierService = courierService;
+    this.notificationService = notificationService;
+    this.maybeNotify = createMaybeNotify(notificationService);
     this.autoDispatchOnConfirm = Boolean(autoDispatchOnConfirm);
   }
 
@@ -129,6 +134,11 @@ class AdminOrderService {
       notAllowedError: this.orderService.confirmationNotAllowed(),
     });
     await this.maybeAutoDispatch({ orderId, performedBy });
+    await this.maybeNotify({
+      userId: String(updated.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.ORDER_CONFIRMED,
+      data: this.orderService.buildOrderNotificationData(updated),
+    });
     return serializeAdminOrder(updated);
   }
 
@@ -147,6 +157,11 @@ class AdminOrderService {
       note,
       notAllowedError: this.orderService.processingNotAllowed(),
     });
+    await this.maybeNotify({
+      userId: String(updated.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.ORDER_PROCESSING,
+      data: this.orderService.buildOrderNotificationData(updated),
+    });
     return serializeAdminOrder(updated);
   }
 
@@ -164,6 +179,11 @@ class AdminOrderService {
       performedBy,
       note,
       notAllowedError: this.orderService.rejectionNotAllowed(),
+    });
+    await this.maybeNotify({
+      userId: String(updated.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.ORDER_REJECTED,
+      data: this.orderService.buildOrderNotificationData(updated),
     });
     return serializeAdminOrder(updated);
   }

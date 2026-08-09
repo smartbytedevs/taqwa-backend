@@ -16,6 +16,7 @@ const authenticate = require('../../middlewares/authenticate');
 const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
+const { defaultNotificationService } = require('../notifications/notification.routes');
 
 /**
  * Default payment services bound to the central config. Only DB operations and
@@ -30,6 +31,7 @@ const defaultPaymentService = new PaymentService({
   paymentMethodRepository: createPaymentMethodRepository(PaymentMethod),
   orderRepository: createOrderRepository(Order),
   mediaService: defaultMediaService,
+  notificationService: defaultNotificationService,
 });
 
 /**

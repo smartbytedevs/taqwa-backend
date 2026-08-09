@@ -24,6 +24,7 @@ const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
 const { defaultCourierService } = require('../courier/courier.routes');
+const { defaultNotificationService } = require('../notifications/notification.routes');
 
 /**
  * Default order services bound to the central config. Only DB operations
@@ -47,6 +48,7 @@ const defaultOrderService = new OrderService({
   variantRepository: createVariantRepository(ProductVariant),
   reservationService: defaultReservationService,
   courierService: defaultCourierService,
+  notificationService: defaultNotificationService,
 });
 
 /**
