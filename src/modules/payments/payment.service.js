@@ -399,7 +399,7 @@ class PaymentService {
   async assertNoReferenceReuse(excludePaymentId, method, value, session) {
     const conflict = await this.paymentRepository.findOne(
       {
-        orderId: { $ne: excludePaymentId ? String(excludePaymentId) : null },
+        _id: { $ne: excludePaymentId ? String(excludePaymentId) : null },
         paymentMethodId: method._id,
         transactionReference: value.transactionReference,
         status: { $ne: PAYMENT_STATUSES.REJECTED },

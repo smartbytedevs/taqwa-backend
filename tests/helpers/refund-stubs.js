@@ -38,7 +38,17 @@ function valueMatches(actual, expected) {
 }
 
 function matches(doc, filter = {}) {
-  return Object.keys(filter).every((key) => valueMatches(doc[key], filter[key]));
+  const effective = {};
+  for (const [key, value] of Object.entries(filter)) {
+    if (key === 'dateFrom') {
+      effective.createdAt = { ...(effective.createdAt || {}), $gte: value };
+    } else if (key === 'dateTo') {
+      effective.createdAt = { ...(effective.createdAt || {}), $lte: value };
+    } else if (key !== 'createdAt') {
+      effective[key] = value;
+    }
+  }
+  return Object.keys(effective).every((key) => valueMatches(doc[key], effective[key]));
 }
 
 function applySort(docs, sort = {}) {

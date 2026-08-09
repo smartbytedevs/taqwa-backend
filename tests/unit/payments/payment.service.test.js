@@ -336,6 +336,46 @@ test('reusing a reference previously used by a REJECTED payment is allowed', asy
   assert.equal(resub.payment.status, PAYMENT_STATUSES.SUBMITTED);
 });
 
+test('assertNoReferenceReuse excludes the payment being resubmitted by its own _id', async () => {
+  const existing = {
+    _id: '507f1f77bcf86cd799439430',
+    orderId: ORDER_ID,
+    customerId: CUSTOMER,
+    paymentMethodId: METHOD_ID,
+    transactionReference: 'REF-1',
+    status: PAYMENT_STATUSES.SUBMITTED,
+    statusHistory: [],
+  };
+  const { service } = createHarness({ payments: [existing] });
+  await service.assertNoReferenceReuse(existing._id, makeMethod(), { transactionReference: 'REF-1' }, {});
+});
+
+test('assertNoReferenceReuse still blocks a DIFFERENT order reusing the reference', async () => {
+  const otherOrder = {
+    _id: '507f1f77bcf86cd799439431',
+    orderId: OTHER_ORDER_ID,
+    customerId: OTHER_CUSTOMER,
+    paymentMethodId: METHOD_ID,
+    transactionReference: 'REF-1',
+    status: PAYMENT_STATUSES.SUBMITTED,
+    statusHistory: [],
+  };
+  const mine = {
+    _id: '507f1f77bcf86cd799439432',
+    orderId: ORDER_ID,
+    customerId: CUSTOMER,
+    paymentMethodId: METHOD_ID,
+    transactionReference: 'REF-1',
+    status: PAYMENT_STATUSES.REJECTED,
+    statusHistory: [],
+  };
+  const { service } = createHarness({ payments: [otherOrder, mine] });
+  await assert.rejects(
+    () => service.assertNoReferenceReuse(mine._id, makeMethod(), { transactionReference: 'REF-1' }, {}),
+    (err) => err.statusCode === 409 && err.code === ERROR_CODES.PAYMENT_IDEMPOTENCY_CONFLICT
+  );
+});
+
 test('DB failure during create triggers best-effort media cleanup', async () => {
   const { service, paymentRepo, deleted } = createHarness({ orders: [makeOrder()], paymentMethods: [makeMethod()] });
   const originalCreate = paymentRepo.create;

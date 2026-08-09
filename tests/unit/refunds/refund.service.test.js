@@ -230,6 +230,83 @@ test('listRefunds applies OPT-IN filters, paginates, and serializes', async () =
   assert.equal(filtered.refunds[0].processedAt, '2026-08-03T10:00:00.000Z');
 });
 
+test('listRefunds: dateFrom returns only refunds created on/after that date', async () => {
+  const early = makeRefund({
+    _id: '507f1f77bcf86cd799439622',
+    refundNumber: 'RFD-20260808-000011',
+    createdAt: new Date('2026-08-01T00:00:00.000Z'),
+  });
+  const late = makeRefund({
+    _id: '507f1f77bcf86cd799439623',
+    refundNumber: 'RFD-20260808-000012',
+    createdAt: new Date('2026-08-09T00:00:00.000Z'),
+  });
+  const { service } = createHarness({ refunds: [early, late] });
+
+  const out = await service.listRefunds({ dateFrom: new Date('2026-08-05T00:00:00.000Z'), page: 1, limit: 10 });
+  assert.equal(out.pagination.total, 1);
+  assert.equal(out.refunds[0].refundNumber, 'RFD-20260808-000012');
+});
+
+test('listRefunds: dateTo returns only refunds created on/before that date', async () => {
+  const early = makeRefund({
+    _id: '507f1f77bcf86cd799439624',
+    refundNumber: 'RFD-20260808-000021',
+    createdAt: new Date('2026-08-01T00:00:00.000Z'),
+  });
+  const late = makeRefund({
+    _id: '507f1f77bcf86cd799439625',
+    refundNumber: 'RFD-20260808-000022',
+    createdAt: new Date('2026-08-09T00:00:00.000Z'),
+  });
+  const { service } = createHarness({ refunds: [early, late] });
+
+  const out = await service.listRefunds({ dateTo: new Date('2026-08-05T00:00:00.000Z'), page: 1, limit: 10 });
+  assert.equal(out.pagination.total, 1);
+  assert.equal(out.refunds[0].refundNumber, 'RFD-20260808-000021');
+});
+
+test('listRefunds: dateFrom + dateTo returns only refunds within the window', async () => {
+  const before = makeRefund({
+    _id: '507f1f77bcf86cd799439626',
+    refundNumber: 'RFD-20260808-000031',
+    createdAt: new Date('2026-08-01T00:00:00.000Z'),
+  });
+  const inside = makeRefund({
+    _id: '507f1f77bcf86cd799439627',
+    refundNumber: 'RFD-20260808-000032',
+    createdAt: new Date('2026-08-06T00:00:00.000Z'),
+  });
+  const after = makeRefund({
+    _id: '507f1f77bcf86cd799439628',
+    refundNumber: 'RFD-20260808-000033',
+    createdAt: new Date('2026-08-12T00:00:00.000Z'),
+  });
+  const { service } = createHarness({ refunds: [before, inside, after] });
+
+  const out = await service.listRefunds({
+    dateFrom: new Date('2026-08-05T00:00:00.000Z'),
+    dateTo: new Date('2026-08-10T00:00:00.000Z'),
+    page: 1,
+    limit: 10,
+  });
+  assert.equal(out.pagination.total, 1);
+  assert.equal(out.refunds[0].refundNumber, 'RFD-20260808-000032');
+});
+
+test('listRefunds: omitting date filters preserves existing behavior (returns everything)', async () => {
+  const one = makeRefund({ _id: '507f1f77bcf86cd799439629', refundNumber: 'RFD-20260808-000041' });
+  const two = makeRefund({
+    _id: '507f1f77bcf86cd799439630',
+    refundNumber: 'RFD-20260808-000042',
+    createdAt: new Date('2026-08-09T00:00:00.000Z'),
+  });
+  const { service } = createHarness({ refunds: [one, two] });
+
+  const out = await service.listRefunds({ page: 1, limit: 10 });
+  assert.equal(out.pagination.total, 2);
+});
+
 test('getRefund returns the serialized refund or 404 REFUND_NOT_FOUND', async () => {
   const doc = makeRefund();
   const { service } = createHarness({ refunds: [doc] });

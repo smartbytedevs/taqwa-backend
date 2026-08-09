@@ -201,12 +201,8 @@ class RefundService {
     if (refundNumber !== undefined && refundNumber !== null && refundNumber !== '') {
       filter.refundNumber = String(refundNumber);
     }
-    if (dateFrom || dateTo) {
-      const createdAt = {};
-      if (dateFrom) createdAt.$gte = dateFrom;
-      if (dateTo) createdAt.$lte = dateTo;
-      filter.createdAt = createdAt;
-    }
+    if (dateFrom) filter.dateFrom = dateFrom;
+    if (dateTo) filter.dateTo = dateTo;
     const { page: safePage, limit: safeLimit, skip } = normalizePagination({ page, limit });
     const [docs, total] = await Promise.all([
       this.refundRepository.findMany(filter, {
