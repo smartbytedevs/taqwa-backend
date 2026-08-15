@@ -58,6 +58,11 @@ async function startServer({
     console.log(
       `[taqwa] Server started on http://localhost:${config.port} (env: ${config.env})`
     );
+    const courierProviderLabel =
+      config.courier.provider === 'pathao'
+        ? `pathao (${config.pathao.mode})`
+        : config.courier.provider;
+    console.log(`[courier] provider: ${courierProviderLabel}`);
     if (reconciliationScheduler) {
       reconciliationScheduler.start();
       console.log(

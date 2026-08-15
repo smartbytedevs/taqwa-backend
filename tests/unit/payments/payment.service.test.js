@@ -209,6 +209,39 @@ test('CONFIRMED orders are eligible for manual payment', async () => {
   assert.equal(created, true);
 });
 
+test('BKASH and BANK_TRANSFER orders are eligible for manual payment; CARD is not', async () => {
+  for (const method of ['BKASH', 'BANK_TRANSFER']) {
+    const { service } = createHarness({
+      orders: [makeOrder({ paymentMethod: method })],
+      paymentMethods: [makeMethod()],
+    });
+    const { created } = await service.submitPayment(submission());
+    assert.equal(created, true, `${method} order must be eligible`);
+  }
+
+  const card = createHarness({
+    orders: [makeOrder({ paymentMethod: 'CARD' })],
+    paymentMethods: [makeMethod()],
+  });
+  await assert.rejects(
+    () => card.service.submitPayment(submission()),
+    (err) => err.statusCode === 409 && err.code === ERROR_CODES.PAYMENT_ORDER_NOT_ELIGIBLE
+  );
+  assert.equal(card.uploads.length, 0, 'CARD: no upload should happen');
+});
+
+test('a CARD-typed payment method cannot receive a manual proof', async () => {
+  const { service, uploads } = createHarness({
+    orders: [makeOrder()],
+    paymentMethods: [makeMethod({ type: 'CARD' })],
+  });
+  await assert.rejects(
+    () => service.submitPayment(submission()),
+    (err) => err.statusCode === 400 && err.code === ERROR_CODES.PAYMENT_METHOD_NOT_MANUAL
+  );
+  assert.equal(uploads.length, 0);
+});
+
 test('cross-customer order lookup resolves as 404 PAYMENT_NOT_FOUND (IDOR-safe)', async () => {
   const { service } = createHarness({ orders: [makeOrder()], paymentMethods: [makeMethod()] });
   await assert.rejects(

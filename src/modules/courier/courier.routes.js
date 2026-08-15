@@ -5,6 +5,8 @@ const { ROLES } = require('../../constants');
 const config = require('../../config');
 const Order = require('../orders/order.model');
 const { createOrderRepository } = require('../orders/order.repository');
+const Payment = require('../payments/payment.model');
+const { createPaymentRepository } = require('../payments/payment.repository');
 const CourierShipment = require('./courierShipment.model');
 const { createCourierShipmentRepository } = require('./courierShipment.repository');
 const { CourierService } = require('./courier.service');
@@ -33,6 +35,7 @@ function buildCourierProvider() {
 const defaultCourierService = new CourierService({
   shipmentRepository: createCourierShipmentRepository(CourierShipment),
   orderRepository: createOrderRepository(Order),
+  paymentRepository: createPaymentRepository(Payment),
   provider: buildCourierProvider(),
   config: {
     defaultItemWeightKg: config.pathao.defaultItemWeightKg,

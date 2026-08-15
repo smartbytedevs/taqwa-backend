@@ -15,6 +15,7 @@ const { COURIER_STATUSES } = require('../../../src/modules/courier/courier.const
 const { ERROR_CODES } = require('../../../src/constants');
 const { createMemoryShipmentRepository } = require('../../helpers/courier-stubs');
 const { createMemoryOrderRepository } = require('../../helpers/order-stubs');
+const { createMemoryPaymentRepository } = require('../../helpers/payment-stubs');
 
 const CUSTOMER_ID = '507f1f77bcf86cd799439011';
 const STAFF_ID = '507f1f77bcf86cd799439022';
@@ -55,17 +56,29 @@ function orderDoc(overrides = {}) {
   };
 }
 
-function build({ shipments = [], orders = [], provider } = {}) {
+function build({ shipments = [], orders = [], payments = [], provider } = {}) {
   const shipmentRepo = createMemoryShipmentRepository(shipments);
   const orderRepo = createMemoryOrderRepository(orders);
+  const paymentRepo = createMemoryPaymentRepository(payments);
   const activeProvider = provider || createMockCourierProvider();
   const service = new CourierService({
     shipmentRepository: shipmentRepo,
     orderRepository: orderRepo,
+    paymentRepository: paymentRepo,
     provider: activeProvider,
     config: { webhookSecret: 'webhook-secret' },
   });
-  return { service, shipmentRepo, orderRepo, provider: activeProvider };
+  return { service, shipmentRepo, orderRepo, paymentRepo, provider: activeProvider };
+}
+
+function paymentDoc(status, overrides = {}) {
+  return {
+    _id: '507f1f77bcf86cd799439c01',
+    orderId: ORDER_ID,
+    orderNumber: 'TAQ-20260808-000001',
+    status,
+    ...overrides,
+  };
 }
 
 test('dispatchForOrder creates a PENDING shipment and submits it to ACTIVE', async () => {
@@ -127,6 +140,110 @@ test('dispatchForOrder on a missing order rejects with ORDER_NOT_FOUND', async (
     service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID }),
     (err) => err.code === ERROR_CODES.ORDER_NOT_FOUND && err.statusCode === 404
   );
+});
+
+test('COD orders dispatch with the full order total as cash to collect', async () => {
+  const { service, provider } = build({ orders: [orderDoc()] });
+
+  const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+  assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE);
+  assert.equal(outcome.shipment.amountToCollectMinorUnits, 100000);
+  assert.equal(
+    provider._harness._registry.get(outcome.shipment.consignmentId).amountToCollectMinorUnits,
+    100000,
+    'COD collects the full total from the recipient'
+  );
+});
+
+test('unverified manual-method orders (no payment) dispatch with the full order total to collect', async () => {
+  for (const paymentMethod of ['BKASH', 'BANK_TRANSFER', 'MANUAL']) {
+    const { service, provider, paymentRepo } = build({ orders: [orderDoc({ paymentMethod })] });
+
+    const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+    assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE, `${paymentMethod}: dispatch succeeds`);
+    assert.equal(paymentRepo.docs.length, 0, `${paymentMethod}: no payment record was created`);
+    assert.equal(
+      outcome.shipment.amountToCollectMinorUnits,
+      100000,
+      `${paymentMethod}: an unpaid manual order is collected in full`
+    );
+    assert.equal(
+      provider._harness._registry.get(outcome.shipment.consignmentId).amountToCollectMinorUnits,
+      100000,
+      `${paymentMethod}: provider receives the full total`
+    );
+    assert.equal(provider._harness._registry.size, 1);
+  }
+});
+
+test('submitted (pending-review) manual-method orders still dispatch with the full order total to collect', async () => {
+  for (const paymentMethod of ['BKASH', 'BANK_TRANSFER', 'MANUAL']) {
+    const { service, provider } = build({
+      orders: [orderDoc({ paymentMethod })],
+      payments: [paymentDoc('SUBMITTED')],
+    });
+
+    const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+    assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE);
+    assert.equal(
+      provider._harness._registry.get(outcome.shipment.consignmentId).amountToCollectMinorUnits,
+      100000,
+      `${paymentMethod}: a SUBMITTED payment is not paid yet`
+    );
+    assert.equal(provider._harness._registry.size, 1);
+  }
+});
+
+test('rejected manual-method orders dispatch with the full order total to collect', async () => {
+  for (const paymentMethod of ['BKASH', 'BANK_TRANSFER', 'MANUAL']) {
+    const { service, provider } = build({
+      orders: [orderDoc({ paymentMethod })],
+      payments: [paymentDoc('REJECTED')],
+    });
+
+    const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+    assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE);
+    assert.equal(
+      provider._harness._registry.get(outcome.shipment.consignmentId).amountToCollectMinorUnits,
+      100000,
+      `${paymentMethod}: a REJECTED payment is not paid`
+    );
+    assert.equal(provider._harness._registry.size, 1);
+  }
+});
+
+test('VERIFIED manual-method orders dispatch with zero cash to collect', async () => {
+  for (const paymentMethod of ['BKASH', 'BANK_TRANSFER', 'MANUAL']) {
+    const { service, provider } = build({
+      orders: [orderDoc({ paymentMethod })],
+      payments: [paymentDoc('VERIFIED')],
+    });
+
+    const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+    assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE);
+    assert.equal(outcome.shipment.amountToCollectMinorUnits, 0);
+    assert.equal(
+      provider._harness._registry.get(outcome.shipment.consignmentId).amountToCollectMinorUnits,
+      0,
+      `${paymentMethod}: VERIFIED payment is already paid`
+    );
+    assert.equal(provider._harness._registry.size, 1);
+  }
+});
+
+test('CARD orders dispatch with zero cash to collect (gateway-reserved, no manual capture)', async () => {
+  const { service, provider } = build({ orders: [orderDoc({ paymentMethod: 'CARD' })] });
+
+  const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+  assert.equal(outcome.shipment.status, COURIER_STATUSES.ACTIVE);
+  assert.equal(outcome.shipment.amountToCollectMinorUnits, 0);
+  assert.equal(provider._harness._registry.size, 1);
 });
 
 test('a rejected provider submission marks the shipment FAILED and translates the error', async () => {
@@ -397,4 +514,55 @@ test('webhook signature validation fails closed', async () => {
   assert.equal(service.isValidWebhookSignature('webhook-secret'), true);
   assert.equal(service.isValidWebhookSignature('wrong-secret'), false);
   assert.equal(service.isValidWebhookSignature(null), false);
+});
+
+test('onOrderDispatched handler fires after a successful dispatch', async () => {
+  const provider = createMockCourierProvider();
+  const { service } = build({ orders: [orderDoc()], provider });
+  const dispatched = [];
+  service.onOrderDispatched(({ orderId, note }) => dispatched.push({ orderId, note }));
+
+  await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].orderId, ORDER_ID);
+  assert.match(dispatched[0].note, /[Dd]ispatch/);
+});
+
+test('onOrderDispatched handler does not fire on a failed dispatch', async () => {
+  const provider = createMockCourierProvider();
+  provider._harness.failNextSubmitWith(
+    new CourierProviderError(COURIER_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE, 'timeout')
+  );
+  const { service } = build({ orders: [orderDoc()], provider });
+  let calls = 0;
+  service.onOrderDispatched(() => {
+    calls += 1;
+  });
+
+  await assert.rejects(
+    service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID }),
+    (err) => err.code === ERROR_CODES.COURIER_PROVIDER_UNAVAILABLE
+  );
+  assert.equal(calls, 0);
+});
+
+test('shipment DELIVERED/CANCELLED events never invoke the order hook (order status is decoupled)', async () => {
+  const provider = createMockCourierProvider();
+  const { service } = build({ orders: [orderDoc()], provider });
+  const calls = [];
+  service.onOrderDispatched(({ orderId }) => calls.push(orderId));
+
+  const outcome = await service.dispatchForOrder({ orderId: ORDER_ID, performedBy: STAFF_ID });
+  assert.deepEqual(calls, [ORDER_ID], 'dispatch fires exactly once');
+
+  await service.handleProviderStatusUpdate({
+    consignmentId: outcome.shipment.consignmentId,
+    providerStatus: 'Delivered',
+  });
+  await service.handleProviderStatusUpdate({
+    consignmentId: outcome.shipment.consignmentId,
+    providerStatus: 'Cancelled',
+  });
+  assert.deepEqual(calls, [ORDER_ID], 'webhook DELIVERED/CANCELLED do not fire the order hook');
 });

@@ -127,6 +127,28 @@ test('measurement guide is serialized as a clean object with imageUrl', () => {
   assert.equal(safe.measurementGuide.imageUrl, 'https://cdn.example.com/guide.jpg');
 });
 
+test('image-only measurement guide is serialized as just the image URL', () => {
+  const safe = serializePublicProduct(
+    productDoc({ measurementGuide: { imageUrl: 'https://cdn.example.com/guide.jpg' } }),
+    [],
+    category
+  );
+  assert.deepEqual(safe.measurementGuide, { imageUrl: 'https://cdn.example.com/guide.jpg' });
+  assert.ok(!('unit' in safe.measurementGuide), 'no unit on an image-only guide');
+});
+
+test('a null or absent measurement guide serializes to null without crashing', () => {
+  const none = serializePublicProduct(productDoc({ measurementGuide: null }), [], category);
+  assert.equal(none.measurementGuide, null);
+
+  const undefinedGuide = serializePublicProduct(
+    { ...productDoc(), measurementGuide: undefined },
+    [],
+    category
+  );
+  assert.equal(undefinedGuide.measurementGuide, null);
+});
+
 test('product card carries prices, flags, and category but no variants/guide', () => {
   const card = serializeProductCard(productDoc(), category);
   assert.equal(card.id, '507f1f77bcf86cd799439011');

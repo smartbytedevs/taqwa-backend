@@ -3,6 +3,7 @@
 const {
   validateCheckoutInput,
   validateIdempotencyKey,
+  validateOrderStatusLookup,
 } = require('./order.validation');
 const { ORDER_MESSAGES } = require('./order.constants');
 
@@ -73,6 +74,17 @@ function createOrderController({ orderService }) {
       res.status(200).json({
         success: true,
         message: ORDER_MESSAGES.ORDER_CANCELLED,
+        data: { order },
+      });
+    },
+
+    // GET /api/v1/orders/status — PUBLIC (requires order id/number + phone).
+    lookupOrderStatus: async (req, res) => {
+      const { value } = validateOrderStatusLookup(req.query);
+      const order = await orderService.lookupOrderStatus(value);
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_STATUS_FETCHED,
         data: { order },
       });
     },

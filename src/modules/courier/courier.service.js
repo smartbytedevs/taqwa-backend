@@ -4,7 +4,8 @@ const ApiError = require('../../utils/ApiError');
 const { ERROR_CODES } = require('../../constants');
 const { normalizePagination } = require('../../utils/pagination');
 const { assertObjectId } = require('../orders/order.validation');
-const { PAYMENT_METHODS } = require('../orders/order.constants');
+const { PAYMENT_METHODS, isManualPaymentMethod } = require('../orders/order.constants');
+const { PAYMENT_STATUSES } = require('../payments/payment.constants');
 const { canTransition } = require('./courier.state-machine');
 const { isCourierProviderError } = require('./courier.errors');
 const { verifyWebhookSignature } = require('./pathao/pathao.signature');
@@ -51,6 +52,7 @@ class CourierService {
   constructor({
     shipmentRepository,
     orderRepository,
+    paymentRepository,
     provider,
     config = {},
     verifySignature = verifyWebhookSignature,
@@ -61,6 +63,9 @@ class CourierService {
     }
     if (!orderRepository || typeof orderRepository.findById !== 'function') {
       throw new Error('CourierService requires an orderRepository');
+    }
+    if (!paymentRepository || typeof paymentRepository.findOne !== 'function') {
+      throw new Error('CourierService requires a paymentRepository');
     }
     if (
       !provider ||
@@ -73,6 +78,7 @@ class CourierService {
     }
     this.shipmentRepository = shipmentRepository;
     this.orderRepository = orderRepository;
+    this.paymentRepository = paymentRepository;
     this.provider = provider;
     this.providerName = provider.name || 'unknown';
     this.defaultItemWeightKg = Number(config.defaultItemWeightKg) || 1;
@@ -83,6 +89,25 @@ class CourierService {
 
     // In-process per-shipment submit lock (prevents concurrent double-submit).
     this._inflightSubmits = new Map();
+
+    // Best-effort hook fired when a dispatch is CONFIRMED by the provider
+    // (submitShipment succeeded) so the owning Order can move
+    // CONFIRMED/PROCESSING → DISPATCHED. That is the ONLY order change the
+    // courier module is allowed to make — shipment status updates (webhook /
+    // reconciliation / cancel) NEVER change the Order status. Registered by
+    // OrderService at construction time via onOrderDispatched.
+    this._orderDispatchedHandler = null;
+  }
+
+  /**
+   * Registers a handler invoked whenever a dispatch is confirmed by the
+   * provider (submitShipment succeeded). The handler is best-effort: failures
+   * are logged and never propagated, so a dispatch can never fail because the
+   * order update failed. Registered by
+   * OrderService.markOrderDispatchedByCourier at construction time.
+   */
+  onOrderDispatched(handler) {
+    this._orderDispatchedHandler = typeof handler === 'function' ? handler : null;
   }
 
   // ────────────────────────── errors ──────────────────────────
@@ -186,7 +211,7 @@ class CourierService {
             requestedAt: new Date(this.now()),
             note: note || null,
           },
-          amountToCollectMinorUnits: this._amountToCollectMinorUnits(order),
+          amountToCollectMinorUnits: await this._amountToCollectMinorUnits(order),
         });
       } catch (err) {
         if (!isDuplicateKeyError(err)) {
@@ -241,7 +266,7 @@ class CourierService {
   }
 
   async _performSubmit({ shipment, order, performedBy }) {
-    const payload = this._buildShipmentPayload(order);
+    const payload = await this._buildShipmentPayload(order);
     const attemptedAt = new Date(this.now());
 
     let result;
@@ -277,6 +302,7 @@ class CourierService {
       const fresh = (await this.shipmentRepository.findById(shipment._id)) || shipment;
       return { shipment: serializeAdminShipment(fresh) };
     }
+    await this._notifyOrderDispatched(updated, performedBy, 'Dispatched to courier');
     return { shipment: serializeAdminShipment(updated) };
   }
 
@@ -599,8 +625,41 @@ class CourierService {
     };
   }
 
-  _amountToCollectMinorUnits(order) {
-    return order.paymentMethod === PAYMENT_METHODS.COD ? order.totals.grandTotalMinorUnits : 0;
+  /**
+   * Cash to collect from the recipient. COD always collects the order total.
+   * Manual methods (BKASH/BANK_TRANSFER/MANUAL) collect the total UNLESS the
+   * payment is actually VERIFIED — a submitted/pending/rejected payment, or no
+   * payment at all, is NOT paid and the courier must collect. Non-manual
+   * (CARD, gateway-reserved) methods collect nothing.
+   */
+  async _amountToCollectMinorUnits(order) {
+    if (order.paymentMethod === PAYMENT_METHODS.COD) {
+      return order.totals.grandTotalMinorUnits;
+    }
+    if (!isManualPaymentMethod(order.paymentMethod)) {
+      return 0;
+    }
+    const payment = await this.paymentRepository.findOne({ orderId: order._id });
+    const isVerified = Boolean(payment && payment.status === PAYMENT_STATUSES.VERIFIED);
+    return isVerified ? 0 : order.totals.grandTotalMinorUnits;
+  }
+
+  /**
+   * Best-effort handoff to the owning Order after a successful dispatch, so the
+   * order can move CONFIRMED/PROCESSING → DISPATCHED. Failures are logged and
+   * swallowed — the shipment's ACTIVE transition must never roll back because
+   * the order update failed.
+   */
+  async _notifyOrderDispatched(shipment, performedBy, note) {
+    if (!this._orderDispatchedHandler) {
+      return;
+    }
+    const orderId = String(shipment.orderId);
+    try {
+      await this._orderDispatchedHandler({ orderId, performedBy, note });
+    } catch (err) {
+      console.error('[courier] order DISPATCHED update failed', { orderId, error: err.message });
+    }
   }
 
   _composeAddress(address) {
@@ -617,7 +676,7 @@ class CourierService {
       .join(', ');
   }
 
-  _buildShipmentPayload(order) {
+  async _buildShipmentPayload(order) {
     const address = order.delivery.address;
     const items = order.items || [];
     const totalQuantity = items.reduce((sum, item) => sum + (item.quantity || 0), 0);
@@ -636,7 +695,7 @@ class CourierService {
       itemQuantity: totalQuantity > 0 ? totalQuantity : 1,
       itemWeightKg: this.defaultItemWeightKg,
       deliveryType: 'NORMAL',
-      amountToCollectMinorUnits: this._amountToCollectMinorUnits(order),
+      amountToCollectMinorUnits: await this._amountToCollectMinorUnits(order),
     };
   }
 }

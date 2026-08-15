@@ -174,3 +174,64 @@ test('customer scoping: operations are isolated per customer', async () => {
     'another customer cannot mutate an item that is not in their cart'
   );
 });
+
+test('a multi-size variant REQUIRES a selectedSize', async () => {
+  const ctx = buildContext({ variants: [variant(V1, { attributes: { size: 'S, M, L' } })] });
+  await assert.rejects(
+    ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1 }),
+    (err) => err.statusCode === 400 && err.code === ERROR_CODES.INVALID_CART_ITEM,
+    'adding a multi-size variant without a size is rejected'
+  );
+});
+
+test('addItem persists and serializes the selectedSize on the line', async () => {
+  const ctx = buildContext({ variants: [variant(V1, { attributes: { size: 'S, M, L' } })] });
+  const cart = await ctx.service.addItem({
+    customerId: CUSTOMER_ID,
+    productVariantId: V1,
+    quantity: 2,
+    selectedSize: 'S',
+  });
+  assert.equal(cart.items.length, 1);
+  assert.equal(cart.items[0].selectedSize, 'S');
+  assert.equal(cart.items[0].quantity, 2);
+});
+
+test('same variant with DIFFERENT selectedSize creates separate lines', async () => {
+  const ctx = buildContext({ variants: [variant(V1, { attributes: { size: 'S, M, L' } })] });
+  let cart = await ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1, selectedSize: 'S' });
+  cart = await ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1, selectedSize: 'M' });
+  assert.equal(cart.items.length, 2, 'S and M must not merge');
+  assert.deepEqual(cart.items.map((i) => i.selectedSize), ['S', 'M']);
+
+  cart = await ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 2, selectedSize: 'S' });
+  assert.equal(cart.items.length, 2, 're-adding the same size bumps, not duplicates');
+  assert.equal(cart.items[0].quantity, 3);
+});
+
+test('selectedSize must be one of the variant size tokens', async () => {
+  const ctx = buildContext({ variants: [variant(V1, { attributes: { size: 'S, M' } })] });
+  await assert.rejects(
+    ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1, selectedSize: 'XL' }),
+    (err) => err.statusCode === 400 && err.code === ERROR_CODES.INVALID_CART_ITEM
+  );
+});
+
+test('a variant with no size attribute rejects a selectedSize', async () => {
+  const ctx = buildContext({ variants: [variant(V1, { attributes: { color: 'Charcoal' } })] });
+  await assert.rejects(
+    ctx.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1, selectedSize: 'S' }),
+    (err) => err.statusCode === 400 && err.code === ERROR_CODES.INVALID_CART_ITEM
+  );
+});
+
+test('single-size and no-size variants still add WITHOUT a selectedSize', async () => {
+  const single = buildContext({ variants: [variant(V1, { attributes: { size: '52' } })] });
+  let cart = await single.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1 });
+  assert.equal(cart.items.length, 1);
+  assert.equal(cart.items[0].selectedSize, null, 'no size chosen when the variant has a single size');
+
+  const none = buildContext({ variants: [variant(V1, { attributes: { color: 'Charcoal' } })] });
+  cart = await none.service.addItem({ customerId: CUSTOMER_ID, productVariantId: V1, quantity: 1 });
+  assert.equal(cart.items.length, 1);
+});

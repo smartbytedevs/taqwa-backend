@@ -49,11 +49,49 @@ test('create rejects invalid codes', () => {
 
 test('create rejects missing displayName, invalid type, malformed metadata, non-boolean isActive', () => {
   assert.throws(() => validatePaymentMethodCreate(createBody({ displayName: '' })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
-  assert.throws(() => validatePaymentMethodCreate(createBody({ type: 'CARD' })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
+  assert.throws(() => validatePaymentMethodCreate(createBody({ type: 'GATEWAY' })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
   assert.throws(() => validatePaymentMethodCreate(createBody({ metadata: 'x' })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
   assert.throws(() => validatePaymentMethodCreate(createBody({ metadata: { secret: 'x' } })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
   assert.throws(() => validatePaymentMethodCreate(createBody({ isActive: 'yes' })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
   assert.throws(() => validatePaymentMethodCreate(createBody({ sortOrder: -1 })), (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD);
+});
+
+test('create accepts a CARD type with no manual metadata', () => {
+  const { value } = validatePaymentMethodCreate({
+    code: 'card',
+    displayName: 'Credit Card',
+    type: PAYMENT_METHOD_TYPES.CARD,
+  });
+  assert.equal(value.type, PAYMENT_METHOD_TYPES.CARD);
+  assert.deepEqual(value.metadata, {});
+});
+
+test('create rejects manual metadata on a CARD type', () => {
+  assert.throws(
+    () => validatePaymentMethodCreate(createBody({ type: PAYMENT_METHOD_TYPES.CARD })),
+    (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD
+  );
+  assert.throws(
+    () => validatePaymentMethodCreate({ code: 'card', displayName: 'Card', type: PAYMENT_METHOD_TYPES.CARD, metadata: { bankName: 'DBBL' } }),
+    (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD
+  );
+});
+
+test('update validates metadata against the type being set', () => {
+  assert.throws(
+    () =>
+      validatePaymentMethodUpdate({
+        type: PAYMENT_METHOD_TYPES.CARD,
+        metadata: { accountName: 'Taqwa Trading' },
+      }),
+    (err) => err.code === ERROR_CODES.INVALID_PAYMENT_METHOD
+  );
+  const { value } = validatePaymentMethodUpdate({
+    type: PAYMENT_METHOD_TYPES.CARD,
+    metadata: {},
+  });
+  assert.equal(value.type, PAYMENT_METHOD_TYPES.CARD);
+  assert.deepEqual(value.metadata, {});
 });
 
 test('create rejects unknown keys and operator injection', () => {

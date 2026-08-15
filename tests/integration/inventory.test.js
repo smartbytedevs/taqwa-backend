@@ -17,6 +17,7 @@ const { createJwtVerifier } = require('../../src/integrations/auth/jwtVerifier')
 const { createKeyPair, signToken } = require('../../tests/helpers/jwt-fixtures');
 const {
   createMemoryVariantRepository,
+  createMemoryProductRepository,
   createMemoryInventoryRepository,
   createMemoryMovementRepository,
   createMemoryReservationRepository,
@@ -30,6 +31,7 @@ const ALGORITHMS = ['RS256'];
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 const SECOND_VARIANT_ID = '507f1f77bcf86cd799439032';
 const UNKNOWN_VARIANT_ID = '507f1f77bcf86cd799439999';
+const SIMPLE_PRODUCT_ID = '507f1f77bcf86cd799439010';
 
 let nextHex = 0;
 function freshHexId() {
@@ -55,6 +57,15 @@ function variantDoc(overrides = {}) {
     _id: VARIANT_ID,
     sku: 'ABAYA-52',
     attributes: { size: '52' },
+    isActive: true,
+    ...overrides,
+  };
+}
+
+function productDoc(overrides = {}) {
+  return {
+    _id: SIMPLE_PRODUCT_ID,
+    name: 'Simple Hijab',
     isActive: true,
     ...overrides,
   };
@@ -95,6 +106,7 @@ function seedUsers() {
 function buildApp({
   users,
   variants = [variantDoc(), variantDoc({ _id: SECOND_VARIANT_ID, sku: 'ABAYA-54' })],
+  products = [],
   verifier: appVerifier,
 }) {
   const effectiveVerifier = appVerifier || verifier;
@@ -110,6 +122,7 @@ function buildApp({
     inventoryRepository,
     movementRepository,
     variantRepository,
+    productRepository: createMemoryProductRepository(products),
     runTransaction: noopTransaction,
   });
   const reservationService = new ReservationService({
@@ -441,6 +454,54 @@ test('GET list and low-stock reads are admin-only and correct', withServer(
     const lowBody = await lowStock.json();
     assert.equal(lowBody.data.inventory.length, 1);
     assert.equal(lowBody.data.inventory[0].productVariantId, VARIANT_ID);
+  }
+));
+
+test('an active product with no inventory appears as Not initialized, then initializes', withServer(
+  () =>
+    buildApp({
+      users: seedUsers(),
+      products: [productDoc()],
+    }),
+  async (baseUrl) => {
+    const list = await fetch(`${baseUrl}/api/v1/inventory`, {
+      headers: { Authorization: `Bearer ${tokenAdmin}` },
+    });
+    assert.equal(list.status, 200);
+    const listBody = await list.json();
+    const uninitialized = listBody.data.inventory.filter((item) => item.isInitialized === false);
+    assert.equal(uninitialized.length, 1, 'one synthetic Not initialized row');
+    assert.equal(uninitialized[0].productId, SIMPLE_PRODUCT_ID);
+    assert.equal(uninitialized[0].productVariantId, null);
+    assert.equal(uninitialized[0].id, null, 'synthetic row carries no inventory record id');
+    assert.equal(uninitialized[0].totalPhysicalQuantity, 0);
+    assert.equal(uninitialized[0].productName, 'Simple Hijab');
+
+    const init = await post(`${baseUrl}/api/v1/inventory/initialize`, tokenAdmin, {
+      productId: SIMPLE_PRODUCT_ID,
+      onlineQuantity: 7,
+    });
+    assert.equal(init.status, 201);
+    const initBody = await init.json();
+    assert.equal(initBody.data.inventory.isInitialized, true);
+    assert.equal(initBody.data.inventory.productId, SIMPLE_PRODUCT_ID);
+    assert.equal(initBody.data.inventory.productVariantId, null);
+    assert.equal(initBody.data.inventory.onlineQuantity, 7);
+    assert.equal(initBody.data.inventory.availableOnlineQuantity, 7);
+
+    const listAfter = await fetch(`${baseUrl}/api/v1/inventory`, {
+      headers: { Authorization: `Bearer ${tokenAdmin}` },
+    });
+    const afterBody = await listAfter.json();
+    assert.equal(
+      afterBody.data.inventory.filter((item) => item.isInitialized === false).length,
+      0,
+      'no Not initialized rows remain after initialization'
+    );
+    const record = afterBody.data.inventory.find((item) => item.productId === SIMPLE_PRODUCT_ID);
+    assert.ok(record, 'the initialized record is listed');
+    assert.equal(record.isInitialized, true);
+    assert.equal(record.onlineQuantity, 7);
   }
 ));
 

@@ -43,6 +43,12 @@ const cartItemSchema = new Schema(
         message: 'quantity must be an integer',
       },
     },
+    selectedSize: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: CART_LIMITS.SELECTED_SIZE_MAX,
+    },
   },
   { _id: true }
 );

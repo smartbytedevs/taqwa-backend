@@ -455,6 +455,95 @@ class ReservationService {
   }
 
   /**
+   * TRANSACTION-EMBEDDED primitive for the Orders phase (consume analog of
+   * `releaseReservationInTransaction`).
+   *
+   * Consumes ONE ACTIVE reservation inside an already-started transaction
+   * (`session` REQUIRED): decrements reservedQuantity AND onlineQuantity
+   * (RESERVATION_CONSUME), transitions the reservation ACTIVE → CONSUMED, and
+   * appends a RESERVATION_CONSUME movement, all in the caller's session so it
+   * commits/rolls back with the order status change. IDEMPOTENT and non-fatal
+   * for non-ACTIVE reservations:
+   *   - reservation missing     → returns `null` (nothing to consume)
+   *   - already terminal        → returns the reservation untouched (no-op)
+   *   - still ACTIVE            → consumes it (returns the updated doc)
+   * Unlike `consumeReservation` (the ADMIN API path), it does NOT classify
+   * wrong terminal states as errors and does NOT run its own transaction.
+   */
+  async consumeReservationInTransaction({ reservationId, performedBy, session }) {
+    if (!session) {
+      throw new Error(
+        'consumeReservationInTransaction requires a session — call it inside withTransaction(work)'
+      );
+    }
+    const reservation = await this.reservationRepository.findById(reservationId, { session });
+    if (!reservation) {
+      return null;
+    }
+    if (reservation.status !== RESERVATION_STATUSES.ACTIVE) {
+      return reservation;
+    }
+    const inventory = await this.inventoryRepository.consumeReserved(
+      String(reservation.productVariantId),
+      reservation.quantity,
+      { session }
+    );
+    if (!inventory) {
+      throw this.negativeForbidden();
+    }
+    const updated = await this.reservationRepository.transitionStatus(
+      reservationId,
+      RESERVATION_STATUSES.ACTIVE,
+      RESERVATION_STATUSES.CONSUMED,
+      { resolvedAt: new Date(), resolvedBy: performedBy },
+      { session }
+    );
+    if (!updated) {
+      return reservation;
+    }
+    await this.recordMovement({
+      inventoryId: String(inventory._id),
+      productVariantId: String(reservation.productVariantId),
+      type: MOVEMENT_TYPES.RESERVATION_CONSUME,
+      quantity: reservation.quantity,
+      fromLocation: STOCK_LOCATIONS.ONLINE,
+      referenceType: reservation.referenceType,
+      referenceId: reservation.referenceId,
+      performedBy,
+      session,
+    });
+    return updated;
+  }
+
+  /**
+   * Consumes every ACTIVE reservation of an order inside one transaction (used
+   * by the order DELIVERED transition). `reservationIds` come from the order's
+   * `reservationReference.reservationIds`. Idempotent per reservation — a
+   * reservation that is already CONSUMED/RELEASED is left untouched, so a
+   * redelivered webhook can never double-consume stock.
+   * Returns the raw consumed reservation docs.
+   */
+  async consumeReservationsInTransaction({ reservationIds = [], performedBy, session }) {
+    if (!session) {
+      throw new Error(
+        'consumeReservationsInTransaction requires a session — call it inside withTransaction(work)'
+      );
+    }
+    const consumed = [];
+    for (const reservationId of reservationIds) {
+      const doc = await this.consumeReservationInTransaction({
+        reservationId: String(reservationId),
+        performedBy,
+        session,
+      });
+      if (doc) {
+        consumed.push(doc);
+      }
+    }
+    return consumed;
+  }
+
+  /**
    * RELEASE: returns a reservation's quantity to availability. Idempotent for
    * an already-RELEASED reservation (retry-safe); CONSUMED/EXPIRED throw.
    * An ACTIVE reservation past `expiresAt` is expired first, then the caller

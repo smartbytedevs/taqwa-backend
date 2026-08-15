@@ -5,6 +5,7 @@ const { ERROR_CODES } = require('../../constants');
 const { CART_LIMITS, CART_MESSAGES } = require('./cart.constants');
 const { assertObjectId } = require('./cart.validation');
 const { serializeCart } = require('./cart.serializer');
+const { variantSizeTokens } = require('../products/variants/variantSizes');
 
 /**
  * Cart business logic (Phase 07, ADR-0015).
@@ -111,10 +112,16 @@ class CartService {
 
   /**
    * ADD (or bump) an item. Requires an ACTIVE variant of an ACTIVE product.
-   * Adding an already-present variant increments its quantity; a NEW line must
-   * respect the item limit.
+   * Adding an already-present variant + selectedSize combination increments its
+   * quantity; a NEW line must respect the item limit.
+   *
+   * Size selection: when the variant carries MULTIPLE sizes ("L, M, S"),
+   * `selectedSize` is REQUIRED and must be one of those tokens. For a variant
+   * with a single (or no) size, `selectedSize` is optional. This keeps size
+   * identity on the line so "S" and "M" of the same variant are distinct cart
+   * items that never merge or get overwritten by a later size.
    */
-  async addItem({ customerId, productVariantId, quantity }) {
+  async addItem({ customerId, productVariantId, quantity, selectedSize = null }) {
     assertObjectId(customerId, 'customerId');
     assertObjectId(productVariantId, 'productVariantId');
 
@@ -127,12 +134,26 @@ class CartService {
       throw this.itemNotFound();
     }
 
+    const sizeTokens = variantSizeTokens(variant);
+    if (selectedSize != null) {
+      if (sizeTokens.length === 0) {
+        throw this.invalidItem('This product has no size to select');
+      }
+      if (!sizeTokens.includes(selectedSize)) {
+        throw this.invalidItem(
+          `selectedSize must be one of: ${sizeTokens.join(', ')}`
+        );
+      }
+    } else if (sizeTokens.length > 1) {
+      throw this.invalidItem('A size selection is required for this product');
+    }
+
     let cart = await this.cartRepository.findByCustomer(customerId);
     if (!cart) {
       try {
         cart = await this.cartRepository.create({
           customerId,
-          items: [{ productVariantId, productId: product._id, quantity }],
+          items: [{ productVariantId, productId: product._id, quantity, selectedSize }],
           isCheckedOut: false,
         });
       } catch (err) {
@@ -150,7 +171,9 @@ class CartService {
     }
 
     const existing = cart.items.find(
-      (item) => String(item.productVariantId) === String(productVariantId)
+      (item) =>
+        String(item.productVariantId) === String(productVariantId) &&
+        (item.selectedSize ?? null) === (selectedSize ?? null)
     );
 
     let items;
@@ -162,7 +185,8 @@ class CartService {
         );
       }
       items = cart.items.map((item) =>
-        String(item.productVariantId) === String(productVariantId)
+        String(item.productVariantId) === String(productVariantId) &&
+        (item.selectedSize ?? null) === (selectedSize ?? null)
           ? { ...item.toObject(), quantity: newQuantity }
           : item
       );
@@ -172,7 +196,7 @@ class CartService {
       }
       items = [
         ...cart.items,
-        { productVariantId, productId: product._id, quantity },
+        { productVariantId, productId: product._id, quantity, selectedSize },
       ];
     }
 

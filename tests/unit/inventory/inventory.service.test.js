@@ -11,6 +11,7 @@ const {
 } = require('../../../src/modules/inventory/inventory.constants');
 const {
   createMemoryVariantRepository,
+  createMemoryProductRepository,
   createMemoryInventoryRepository,
   createMemoryMovementRepository,
   noopTransaction,
@@ -318,6 +319,75 @@ test('listInventory paginates newest first', async () => {
   assert.equal(page.inventory.length, 1);
 });
 
+const PRODUCT_ID = '507f1f77bcf86cd799439010';
+const SECOND_PRODUCT_ID = '507f1f77bcf86cd799439020';
+
+function productDoc(overrides = {}) {
+  return { _id: PRODUCT_ID, name: 'Abaya Classic', isActive: true, ...overrides };
+}
+
+function makeCatalogService(overrides = {}) {
+  const variantRepository = createMemoryVariantRepository([
+    variantDoc({ productId: PRODUCT_ID }),
+    variantDoc({ _id: '507f1f77bcf86cd799439032', productId: PRODUCT_ID, sku: 'ABAYA-54' }),
+  ]);
+  const productRepository = createMemoryProductRepository([
+    productDoc(),
+    productDoc({ _id: SECOND_PRODUCT_ID, name: 'Simple Hijab' }),
+  ]);
+  const inventoryRepository = createMemoryInventoryRepository();
+  const movementRepository = createMemoryMovementRepository();
+  const service = new InventoryService({
+    inventoryRepository,
+    movementRepository,
+    variantRepository,
+    productRepository,
+    runTransaction: noopTransaction,
+    ...overrides,
+  });
+  return { service, inventoryRepository, movementRepository, variantRepository, productRepository };
+}
+
+test('listInventory shows active products with no inventory as Not initialized without creating records', async () => {
+  const { service, inventoryRepository } = makeCatalogService();
+  const page = await service.listInventory({ page: 1, limit: 20 });
+  assert.equal(page.pagination.total, 2);
+  assert.equal(page.inventory.length, 2);
+  assert.ok(page.inventory.every((item) => item.isInitialized === false), 'all rows uninitialized');
+  assert.ok(page.inventory.every((item) => item.productVariantId === null), 'synthetic rows carry null variant id');
+  assert.ok(
+    page.inventory.every((item) => item.productName && item.productId),
+    'synthetic rows expose the product identity'
+  );
+  assert.equal(inventoryRepository.docs.length, 0, 'listing never auto-creates inventory records');
+});
+
+test('a variant-bearing product is not uninitialized once one active variant has inventory', async () => {
+  const { service } = makeCatalogService();
+  await service.initializeInventory({ productVariantId: VARIANT_ID, performedBy: ADMIN_ID });
+  const page = await service.listInventory({ page: 1, limit: 20 });
+  assert.equal(page.pagination.total, 2);
+  const uninitialized = page.inventory.filter((item) => item.isInitialized === false);
+  assert.equal(uninitialized.length, 1, 'only the simple product remains uninitialized');
+  assert.equal(uninitialized[0].productId, SECOND_PRODUCT_ID);
+  const record = page.inventory.find((item) => item.isInitialized === true);
+  assert.equal(record.productVariantId, VARIANT_ID);
+  assert.equal(record.isInitialized, true, 'existing record serializes as initialized');
+});
+
+test('a simple product with a central record is not listed as uninitialized', async () => {
+  const { service } = makeCatalogService();
+  await service.initializeInventory({ productId: SECOND_PRODUCT_ID, performedBy: ADMIN_ID });
+  const page = await service.listInventory({ page: 1, limit: 20 });
+  const uninitialized = page.inventory.filter((item) => item.isInitialized === false);
+  assert.equal(uninitialized.length, 1);
+  assert.equal(uninitialized[0].productId, PRODUCT_ID);
+  const record = page.inventory.find((item) => item.isInitialized === true);
+  assert.equal(record.productVariantId, null, 'simple-product record has a null variant id');
+  assert.equal(record.productId, SECOND_PRODUCT_ID);
+  assert.equal(page.pagination.total, 2);
+});
+
 test('getLowStock returns only variants whose available quantity is at or below threshold', async () => {
   const { service, inventoryRepository } = makeService();
   await service.initializeInventory({
@@ -388,4 +458,179 @@ test('full ledger audit: initialize 20 → stock-in 10 → transfer 5 → adjust
   const totalLedged = movementRepository.docs.reduce((sum, m) => sum + m.quantity, 0);
   assert.equal(totalLedged, 20 + 10 + 5 + 2);
   assert.ok(movementRepository.docs.every((m) => m.performedBy === ADMIN_ID));
+});
+
+const OUTLET_A = '507f1f77bcf86cd799439041';
+const OUTLET_B = '507f1f77bcf86cd799439042';
+
+function makeOutletService(overrides = {}) {
+  const { createMemoryOutletRepository } = require('../../helpers/stockTransfer-stubs');
+  const base = makeService();
+  const outletRepository = createMemoryOutletRepository([
+    { _id: OUTLET_A, name: 'Outlet A', code: 'OUT-A', isActive: true, createdAt: new Date(), updatedAt: new Date() },
+    { _id: OUTLET_B, name: 'Outlet B', code: 'OUT-B', isActive: true, createdAt: new Date(), updatedAt: new Date() },
+  ]);
+  const service = new InventoryService({
+    inventoryRepository: base.inventoryRepository,
+    movementRepository: base.movementRepository,
+    variantRepository: base.variantRepository,
+    runTransaction: noopTransaction,
+    outletRepository,
+    ...overrides,
+  });
+  return {
+    service,
+    inventoryRepository: base.inventoryRepository,
+    movementRepository: base.movementRepository,
+    outletRepository,
+  };
+}
+
+test('initializes per-outlet stock on the (variant, outlet) record only', async () => {
+  const { service, inventoryRepository, movementRepository } = makeOutletService();
+
+  const result = await service.initializeInventory({
+    productVariantId: VARIANT_ID,
+    outletId: OUTLET_A,
+    onlineQuantity: 20,
+    offlineQuantity: 5,
+    lowStockThreshold: 2,
+    performedBy: ADMIN_ID,
+  });
+
+  assert.equal(result.outletId, OUTLET_A);
+  assert.equal(result.onlineQuantity, 20);
+  assert.equal(result.offlineQuantity, 5);
+  assert.equal(inventoryRepository.docs.length, 1, 'no central-pool record created');
+  assert.ok(!inventoryRepository.docs.some((d) => d.outletId === null), 'central pool untouched');
+
+  const byOutlet = await inventoryRepository.findByVariantAndOutlet(VARIANT_ID, OUTLET_A);
+  assert.equal(byOutlet.onlineQuantity, 20);
+
+  const movement = movementRepository.docs[0];
+  assert.equal(movement.outletId, OUTLET_A);
+  assert.equal(movement.type, MOVEMENT_TYPES.INITIAL_STOCK);
+});
+
+test('rejects initializing stock at an inactive outlet with OUTLET_INACTIVE', async () => {
+  const { createMemoryInventoryRepository, createMemoryVariantRepository, createMemoryMovementRepository } = require('../../helpers/inventory-stubs');
+  const { createMemoryOutletRepository } = require('../../helpers/stockTransfer-stubs');
+  const service = new InventoryService({
+    inventoryRepository: createMemoryInventoryRepository(),
+    movementRepository: createMemoryMovementRepository(),
+    variantRepository: createMemoryVariantRepository([variantDoc()]),
+    outletRepository: createMemoryOutletRepository([
+      { _id: OUTLET_A, name: 'Outlet A', code: 'OUT-A', isActive: false },
+    ]),
+    runTransaction: noopTransaction,
+  });
+
+  await expectApiError(
+    service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, performedBy: ADMIN_ID }),
+    400,
+    ERROR_CODES.INVALID_INVENTORY_OPERATION
+  );
+});
+
+test('rejects initializing stock at an unknown outlet with OUTLET_NOT_FOUND', async () => {
+  const { createMemoryInventoryRepository, createMemoryVariantRepository, createMemoryMovementRepository } = require('../../helpers/inventory-stubs');
+  const { createMemoryOutletRepository } = require('../../helpers/stockTransfer-stubs');
+  const service = new InventoryService({
+    inventoryRepository: createMemoryInventoryRepository(),
+    movementRepository: createMemoryMovementRepository(),
+    variantRepository: createMemoryVariantRepository([variantDoc()]),
+    outletRepository: createMemoryOutletRepository([
+      { _id: OUTLET_A, name: 'Outlet A', code: 'OUT-A', isActive: true },
+    ]),
+    runTransaction: noopTransaction,
+  });
+
+  await expectApiError(
+    service.initializeInventory({
+      productVariantId: VARIANT_ID,
+      outletId: '507f1f77bcf86cd799439999',
+      performedBy: ADMIN_ID,
+    }),
+    404,
+    ERROR_CODES.OUTLET_NOT_FOUND
+  );
+});
+
+test('a second per-outlet initialize for the same (variant, outlet) is 409 INVENTORY_ALREADY_EXISTS', async () => {
+  const { service } = makeOutletService();
+  await service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, onlineQuantity: 10, performedBy: ADMIN_ID });
+
+  await expectApiError(
+    service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, onlineQuantity: 5, performedBy: ADMIN_ID }),
+    409,
+    ERROR_CODES.INVENTORY_ALREADY_EXISTS
+  );
+});
+
+test('same variant can hold independent stock per outlet (no central-pool collision)', async () => {
+  const { service, inventoryRepository } = makeOutletService();
+  await service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, onlineQuantity: 10, performedBy: ADMIN_ID });
+  await service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_B, onlineQuantity: 30, performedBy: ADMIN_ID });
+
+  const outletA = await inventoryRepository.findByVariantAndOutlet(VARIANT_ID, OUTLET_A);
+  const outletB = await inventoryRepository.findByVariantAndOutlet(VARIANT_ID, OUTLET_B);
+  assert.equal(outletA.onlineQuantity, 10);
+  assert.equal(outletB.onlineQuantity, 30);
+});
+
+test('initializing the central pool after per-outlet stock for the same variant is not a false duplicate', async () => {
+  const { service, inventoryRepository } = makeOutletService();
+  await service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, onlineQuantity: 10, performedBy: ADMIN_ID });
+
+  const central = await service.initializeInventory({ productVariantId: VARIANT_ID, onlineQuantity: 5, performedBy: ADMIN_ID });
+  assert.equal(central.outletId, null);
+  assert.equal(central.onlineQuantity, 5);
+  assert.equal(inventoryRepository.docs.length, 2, 'outlet record + central pool record coexist');
+});
+
+test('initializing per-outlet stock after a central-pool record for the same variant is not a false duplicate', async () => {
+  const { service, inventoryRepository } = makeOutletService();
+  await service.initializeInventory({ productVariantId: VARIANT_ID, onlineQuantity: 5, performedBy: ADMIN_ID });
+
+  const outlet = await service.initializeInventory({ productVariantId: VARIANT_ID, outletId: OUTLET_A, onlineQuantity: 10, performedBy: ADMIN_ID });
+  assert.equal(outlet.outletId, OUTLET_A);
+  assert.equal(outlet.onlineQuantity, 10);
+  assert.equal(inventoryRepository.docs.length, 2);
+});
+
+test('the initialize guard uses the FULL subject: a variant under a different product is not a duplicate', async () => {
+  const { service, inventoryRepository } = makeCatalogService();
+  inventoryRepository.docs.push({
+    _id: 'inv-foreign',
+    productId: SECOND_PRODUCT_ID,
+    productVariantId: VARIANT_ID,
+    outletId: null,
+    onlineQuantity: 99,
+    offlineQuantity: 0,
+    reservedQuantity: 0,
+    lowStockThreshold: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  const result = await service.initializeInventory({
+    productId: PRODUCT_ID,
+    productVariantId: VARIANT_ID,
+    onlineQuantity: 7,
+    performedBy: ADMIN_ID,
+  });
+  assert.equal(result.productId, PRODUCT_ID);
+  assert.equal(result.productVariantId, VARIANT_ID);
+  assert.equal(result.onlineQuantity, 7);
+  assert.equal(inventoryRepository.docs.length, 2, 'a distinct subject initializes alongside the foreign record');
+});
+
+test('a simple product and a variant of the same product are distinct subjects', async () => {
+  const { service, inventoryRepository } = makeCatalogService();
+  await service.initializeInventory({ productId: SECOND_PRODUCT_ID, performedBy: ADMIN_ID });
+
+  const variant = await service.initializeInventory({ productVariantId: VARIANT_ID, performedBy: ADMIN_ID });
+  assert.equal(variant.productVariantId, VARIANT_ID);
+  assert.equal(variant.productId, PRODUCT_ID);
+  assert.equal(inventoryRepository.docs.length, 2);
 });

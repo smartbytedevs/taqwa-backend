@@ -5,12 +5,14 @@ const { ROLES } = require('../../constants');
 const Product = require('./product.model');
 const ProductVariant = require('./variants/productVariant.model');
 const Category = require('../categories/category.model');
+const Inventory = require('../inventory/inventory.model');
 const { createProductRepository } = require('./product.repository');
 const { createVariantRepository } = require('./variants/productVariant.repository');
 const { createVariantService } = require('./variants/productVariant.service');
 const { ProductService } = require('./product.service');
 const { createProductController } = require('./product.controller');
 const { createCategoryRepository } = require('../categories/category.repository');
+const { createInventoryRepository } = require('../inventory/inventory.repository');
 const authenticate = require('../../middlewares/authenticate');
 const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
@@ -35,6 +37,7 @@ const defaultProductService = new ProductService({
     productRepository: createProductRepository(Product),
   }),
   categoryRepository: createCategoryRepository(Category),
+  inventoryRepository: createInventoryRepository(Inventory),
 });
 
 /**
@@ -67,6 +70,7 @@ function createProductRouter({
   // Public catalog reads (must be declared before /:id).
   router.get('/', controller.listProducts);
   router.get('/slug/:slug', controller.getProductBySlug);
+  router.get('/:id/availability', controller.getProductAvailability);
   router.get('/:id', controller.getProductById);
 
   // Product + initial variants creation — STAFF and ADMIN.

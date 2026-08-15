@@ -7,10 +7,12 @@ const assert = require('node:assert/strict');
 
 const Inventory = require('../../../src/modules/inventory/inventory.model');
 
+const PRODUCT_ID = '507f1f77bcf86cd799439010';
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 
 function validInventoryData(overrides = {}) {
   return {
+    productId: PRODUCT_ID,
     productVariantId: VARIANT_ID,
     onlineQuantity: 20,
     offlineQuantity: 5,
@@ -20,9 +22,10 @@ function validInventoryData(overrides = {}) {
   };
 }
 
-test('creates a valid inventory record', async () => {
+test('creates a valid variant inventory record', async () => {
   const inventory = new Inventory(validInventoryData());
   await inventory.validate();
+  assert.equal(String(inventory.productId), PRODUCT_ID);
   assert.equal(String(inventory.productVariantId), VARIANT_ID);
   assert.equal(inventory.onlineQuantity, 20);
   assert.equal(inventory.offlineQuantity, 5);
@@ -30,8 +33,15 @@ test('creates a valid inventory record', async () => {
   assert.equal(inventory.lowStockThreshold, 2);
 });
 
+test('creates a valid Simple Product record (productVariantId null)', async () => {
+  const inventory = new Inventory(validInventoryData({ productVariantId: null }));
+  await inventory.validate();
+  assert.equal(String(inventory.productId), PRODUCT_ID);
+  assert.equal(inventory.productVariantId, null);
+});
+
 test('defaults all quantities to zero', async () => {
-  const inventory = new Inventory({ productVariantId: VARIANT_ID });
+  const inventory = new Inventory({ productId: PRODUCT_ID });
   await inventory.validate();
   assert.equal(inventory.onlineQuantity, 0);
   assert.equal(inventory.offlineQuantity, 0);
@@ -39,10 +49,11 @@ test('defaults all quantities to zero', async () => {
   assert.equal(inventory.lowStockThreshold, 0);
 });
 
-test('requires productVariantId', async () => {
+test('requires productId (productVariantId is optional)', async () => {
   const inventory = new Inventory({});
   await assert.rejects(inventory.validate(), (err) => {
-    assert.ok(err.errors.productVariantId, 'productVariantId validation error');
+    assert.ok(err.errors.productId, 'productId validation error');
+    assert.equal(err.errors.productVariantId, undefined, 'productVariantId is nullable/optional');
     return true;
   });
 });
@@ -73,11 +84,14 @@ test('zero quantities are valid (out-of-stock is representable)', async () => {
   assert.equal(inventory.onlineQuantity, 0);
 });
 
-test('declares the unique productVariantId index and a low-stock index', () => {
+test('declares the compound unique subject index and a low-stock index', () => {
   const indexes = Inventory.schema.indexes();
-  const unique = indexes.find(([key]) => key.productVariantId === 1);
-  assert.ok(unique, 'productVariantId index exists');
-  assert.equal(unique[1].unique, true, 'productVariantId index is unique');
+  const unique = indexes.find(
+    ([key]) =>
+      key.productId === 1 && key.productVariantId === 1 && key.outletId === 1
+  );
+  assert.ok(unique, 'compound { productId, productVariantId, outletId } index exists');
+  assert.equal(unique[1].unique, true, 'subject index is unique');
   const lowStock = indexes.find(([key]) => key.onlineQuantity === 1);
   assert.ok(lowStock, 'onlineQuantity/lowStockThreshold index exists');
 });

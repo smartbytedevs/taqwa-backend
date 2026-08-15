@@ -55,33 +55,25 @@ const measurementSizeSchema = new Schema(
 
 const measurementGuideSchema = new Schema(
   {
-    // Normalized controlled unit: "inch" | "cm" (MEASUREMENT_UNITS).
+    // Image-only measurement guide (current format). The image is uploaded
+    // separately through the media system and the resulting URL is stored here.
+    imageUrl: {
+      type: String,
+      trim: true,
+      maxlength: PRODUCT_LIMITS.IMAGE_URL_MAX,
+    },
+    // Legacy structured measurement-table fields. Tolerated on EXISTING records
+    // only — new products never set these (see product.validation.js).
     unit: {
       type: String,
-      required: true,
       enum: MEASUREMENT_UNITS,
       set: (value) => (typeof value === 'string' ? value.toLowerCase() : value),
     },
     fields: {
       type: [measurementFieldSchema],
-      validate: {
-        validator: (fields) => Array.isArray(fields) && fields.length > 0,
-        message: 'measurementGuide.fields must be a non-empty array',
-      },
     },
     sizes: {
       type: [measurementSizeSchema],
-      validate: {
-        validator: (sizes) => Array.isArray(sizes) && sizes.length > 0,
-        message: 'measurementGuide.sizes must be a non-empty array',
-      },
-    },
-    // Optional supplementary diagram URL. Structured measurements remain the
-    // source of truth for the responsive measurement table.
-    imageUrl: {
-      type: String,
-      trim: true,
-      maxlength: PRODUCT_LIMITS.IMAGE_URL_MAX,
     },
   },
   { _id: false }
@@ -191,7 +183,8 @@ const productSchema = new Schema(
     newArrival: { type: Boolean, default: false },
     bestDeal: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
-    // Structured per-product measurement guide (see ADR-0013 §measurement).
+    // Per-product measurement guide: an optional image URL (current format).
+    // Legacy structured tables are tolerated on existing records.
     measurementGuide: {
       type: measurementGuideSchema,
       default: null,

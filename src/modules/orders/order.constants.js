@@ -9,24 +9,37 @@
  */
 
 /**
- * Order status machine. REACHABLE states in Phase 07:
+ * Order status machine. REACHABLE states:
  *
- *   PENDING → CONFIRMED → PROCESSING   (staff/admin forward path)
+ *   PENDING → CONFIRMED → DISPATCHED → SHIPPED → DELIVERED → COMPLETED
+ *                          ↑            ↓ (staff/admin mark SHIPPED /
+ *              (successful courier    RETURNED (staff/admin; released)
+ *               dispatch also moves
+ *               PROCESSING → DISPATCHED)
+ *
  *   PENDING → REJECTED                  (staff/admin, terminal)
- *   PENDING | CONFIRMED → CANCELLED     (customer own + admin, terminal)
+ *   PENDING | CONFIRMED | PROCESSING | DISPATCHED | SHIPPED → CANCELLED
+ *                                       (customer + admin, terminal)
  *
- * SHIPPED / DELIVERED / RETURN_REQUESTED / RETURNED are RESERVED for future
- * phases (courier/returns) — they are unreachable in Phase 07 and any attempt
- * to reach them fails with ORDER_INVALID_STATE.
+ * The Order status is the SINGLE source of truth. DISPATCHED is set by the
+ * courier module ONLY on a successful dispatch; SHIPPED / DELIVERED / RETURNED
+ * are staff/admin actions. Pathao status updates (webhook / reconciliation)
+ * update the CourierShipment status, never the Order status.
+ *
+ * DELIVERED / COMPLETED cannot be cancelled. RETURN_REQUESTED is RESERVED for a
+ * future returns phase — it is unreachable and any attempt to reach it fails
+ * with ORDER_INVALID_STATE.
  */
 const ORDER_STATUSES = Object.freeze({
   PENDING: 'PENDING',
   CONFIRMED: 'CONFIRMED',
   PROCESSING: 'PROCESSING',
-  CANCELLED: 'CANCELLED',
-  REJECTED: 'REJECTED',
+  DISPATCHED: 'DISPATCHED',
   SHIPPED: 'SHIPPED',
   DELIVERED: 'DELIVERED',
+  COMPLETED: 'COMPLETED',
+  CANCELLED: 'CANCELLED',
+  REJECTED: 'REJECTED',
   RETURN_REQUESTED: 'RETURN_REQUESTED',
   RETURNED: 'RETURNED',
 });
@@ -37,15 +50,17 @@ const REACHABLE_ORDER_STATUSES = Object.freeze([
   ORDER_STATUSES.PENDING,
   ORDER_STATUSES.CONFIRMED,
   ORDER_STATUSES.PROCESSING,
+  ORDER_STATUSES.DISPATCHED,
+  ORDER_STATUSES.SHIPPED,
+  ORDER_STATUSES.DELIVERED,
+  ORDER_STATUSES.COMPLETED,
   ORDER_STATUSES.CANCELLED,
   ORDER_STATUSES.REJECTED,
+  ORDER_STATUSES.RETURNED,
 ]);
 
 const RESERVED_ORDER_STATUSES = Object.freeze([
-  ORDER_STATUSES.SHIPPED,
-  ORDER_STATUSES.DELIVERED,
   ORDER_STATUSES.RETURN_REQUESTED,
-  ORDER_STATUSES.RETURNED,
 ]);
 
 /**
@@ -67,17 +82,44 @@ const DELIVERY_FEES_MINOR_UNITS = Object.freeze({
 
 /**
  * Order payment methods. `COD` is the Phase 07 default (paid on delivery).
- * `MANUAL` (Phase 08, ADR-0016) opts the order into manual payment capture:
- * the customer submits a proof of payment against a PaymentMethod document
- * (`/api/v1/orders/:orderId/payment`) and staff/admin verify it. The order
- * value is still a server-controlled enum — never a client string.
+ *
+ * `MANUAL` is the Phase 08 legacy value (ADR-0016): it opts the order into
+ * manual payment capture, where the customer submits a proof of payment
+ * against a PaymentMethod document and staff/admin verify it. `BKASH` and
+ * `BANK_TRANSFER` are the concrete manual methods — the choice is recorded on
+ * the order at checkout, even if the customer never submits a proof. `CARD`
+ * represents an online/card gateway payment (gateway integration is reserved).
+ *
+ * Manual payment verification is OPTIONAL and never gates order confirmation
+ * or courier dispatch. The order value is a server-controlled enum — never a
+ * client string.
  */
 const PAYMENT_METHODS = Object.freeze({
   COD: 'COD',
   MANUAL: 'MANUAL',
+  BKASH: 'BKASH',
+  BANK_TRANSFER: 'BANK_TRANSFER',
+  CARD: 'CARD',
 });
 
 const PAYMENT_METHOD_VALUES = Object.freeze(Object.values(PAYMENT_METHODS));
+
+/**
+ * Manual (off-platform) payment methods. Only these orders are eligible to
+ * submit a manual payment proof. `MANUAL` is retained for backward
+ * compatibility with pre-split orders.
+ */
+const MANUAL_PAYMENT_METHODS = Object.freeze({
+  MANUAL: 'MANUAL',
+  BKASH: 'BKASH',
+  BANK_TRANSFER: 'BANK_TRANSFER',
+});
+
+const MANUAL_PAYMENT_METHOD_VALUES = Object.freeze(Object.values(MANUAL_PAYMENT_METHODS));
+
+function isManualPaymentMethod(method) {
+  return MANUAL_PAYMENT_METHOD_VALUES.includes(method);
+}
 
 const ORDER_LIMITS = Object.freeze({
   IDEMPOTENCY_KEY_MAX: 100,
@@ -90,6 +132,7 @@ const ORDER_LIMITS = Object.freeze({
   AREA_MAX: 100,
   DISTRICT_MAX: 100,
   POSTAL_CODE_MAX: 20,
+  EMAIL_MAX: 254,
   COUNTRY: 'BD',
   ORDER_NUMBER_PREFIX: 'TAQ-',
   ORDER_NUMBER_SEQUENCE_WIDTH: 6,
@@ -110,9 +153,15 @@ const ORDER_MESSAGES = Object.freeze({
   ORDER_CREATED: 'Order created successfully',
   ORDERS_FETCHED: 'Orders retrieved successfully',
   ORDER_FETCHED: 'Order retrieved successfully',
+  ORDER_STATUS_FETCHED: 'Order status retrieved successfully',
   ORDER_CANCELLED: 'Order cancelled successfully',
   ORDER_CONFIRMED: 'Order confirmed successfully',
   ORDER_PROCESSED: 'Order processed successfully',
+  ORDER_DISPATCHED: 'Order dispatched to courier successfully',
+  ORDER_SHIPPED: 'Order shipped successfully',
+  ORDER_DELIVERED: 'Order delivered successfully',
+  ORDER_COMPLETED: 'Order completed successfully',
+  ORDER_RETURNED: 'Order returned successfully',
   ORDER_REJECTED: 'Order rejected successfully',
   ORDER_NOT_FOUND: 'Order not found',
   CART_EMPTY: 'Cart is empty',
@@ -121,6 +170,13 @@ const ORDER_MESSAGES = Object.freeze({
   CANCELLATION_NOT_ALLOWED: 'This order cannot be cancelled',
   CONFIRMATION_NOT_ALLOWED: 'This order cannot be confirmed',
   PROCESSING_NOT_ALLOWED: 'This order cannot be processed',
+  DISPATCHING_NOT_ALLOWED: 'This order cannot be dispatched',
+  SHIPPING_NOT_ALLOWED: 'This order cannot be shipped',
+  DELIVERY_NOT_ALLOWED: 'This order cannot be marked delivered',
+  COMPLETION_NOT_ALLOWED: 'This order cannot be completed',
+  RETURN_NOT_ALLOWED: 'This order cannot be returned',
+  PAYMENT_VERIFICATION_REQUIRED:
+    'Payment must be verified before this order can be confirmed',
   REJECTION_NOT_ALLOWED: 'This order cannot be rejected',
   INVALID_STATE: 'Order is in an invalid state for this operation',
   IDEMPOTENCY_CONFLICT: 'Idempotency-Key conflict: a different order was already created with this key',
@@ -138,6 +194,9 @@ module.exports = {
   DELIVERY_FEES_MINOR_UNITS,
   PAYMENT_METHODS,
   PAYMENT_METHOD_VALUES,
+  MANUAL_PAYMENT_METHODS,
+  MANUAL_PAYMENT_METHOD_VALUES,
+  isManualPaymentMethod,
   ORDER_LIMITS,
   ORDER_INPUT_FIELDS,
   ORDER_MESSAGES,

@@ -1,6 +1,10 @@
 'use strict';
 
 const { DISCOUNT_TYPES, MONEY } = require('./product.constants');
+const {
+  availableOnlineQuantity,
+  isOutOfStock,
+} = require('../inventory/inventory.serializer');
 
 /**
  * Product serialization (Phase 05, ADR-0013).
@@ -9,7 +13,8 @@ const { DISCOUNT_TYPES, MONEY } = require('./product.constants');
  * - Money math: effective selling price computation in integer minor units.
  * - Purchase-price privacy: public/STAFF representations NEVER include
  *   `purchasePrice` / `purchasePriceOverride`; admin representations do.
- * - Measurement-guide plain-object output for the frontend measurement table.
+ * - Measurement-guide plain-object output: image URL (current format), plus
+ *   legacy structured table data tolerated on existing records.
  *
  * Prices are integer minor units (paisa): ৳1,500.00 == 150000. Floating-point
  * money math is prohibited.
@@ -46,19 +51,22 @@ function serializeMeasurementGuide(guide) {
   if (!guide) {
     return null;
   }
-  return {
-    unit: guide.unit,
-    fields: (guide.fields || []).map((field) => ({
+  const out = { imageUrl: guide.imageUrl || null };
+  // Legacy structured guides (existing records) keep their table data;
+  // image-only guides (current format) expose just the image.
+  if (Array.isArray(guide.sizes) && guide.sizes.length > 0) {
+    out.unit = guide.unit;
+    out.fields = (guide.fields || []).map((field) => ({
       key: field.key,
       label: field.label,
       sortOrder: field.sortOrder,
-    })),
-    sizes: (guide.sizes || []).map((row) => ({
+    }));
+    out.sizes = guide.sizes.map((row) => ({
       size: row.size,
       measurements: row.measurements || {},
-    })),
-    imageUrl: guide.imageUrl || null,
-  };
+    }));
+  }
+  return out;
 }
 
 /**
@@ -132,6 +140,38 @@ function serializeProduct(product, variants, category, { includePurchasePrice })
 }
 
 /**
+ * Storefront-safe variant availability for the PUBLIC availability endpoint.
+ * Derives from the backend's single source of truth (inventory.serializer):
+ *
+ *   availableQuantity = availableOnlineQuantity (online - reserved)
+ *
+ * A variant with NO inventory record is treated as out-of-stock (never creates
+ * one). Offline stock, reservation records, movements, performedBy, and
+ * purchase/cost data are NEVER exposed — only what the storefront needs.
+ */
+function serializeVariantAvailability(variantId, inventory) {
+  const available = inventory ? availableOnlineQuantity(inventory) : 0;
+  return {
+    variantId,
+    availableQuantity: Math.max(0, available),
+    isOutOfStock: inventory ? isOutOfStock(inventory) : true,
+  };
+}
+
+/**
+ * Storefront-safe product-level availability for the PUBLIC availability
+ * endpoint's Simple Product path (a product with no variants).
+ */
+function serializeProductAvailability(productId, inventory) {
+  const available = inventory ? availableOnlineQuantity(inventory) : 0;
+  return {
+    productId: String(productId),
+    availableQuantity: Math.max(0, available),
+    isOutOfStock: inventory ? isOutOfStock(inventory) : true,
+  };
+}
+
+/**
  * Lightweight storefront card for catalog LIST responses. Keeps the grid fast:
  * no variants, no measurement guide. Full product detail (variants + guide) is
  * served by the detail endpoints. Purchase cost is never included.
@@ -189,6 +229,8 @@ module.exports = {
   serializePublicProduct,
   serializeAdminProduct,
   serializeVariant,
+  serializeVariantAvailability,
+  serializeProductAvailability,
   serializeProductCard,
   MONEY,
 };

@@ -2,7 +2,12 @@
 
 const ApiError = require('../../../utils/ApiError');
 const { ERROR_CODES } = require('../../../constants');
-const { VARIANT_FIELDS, VARIANT_MESSAGES, PRODUCT_LIMITS } = require('./productVariant.constants');
+const {
+  VARIANT_FIELDS,
+  VARIANT_MESSAGES,
+  SKU_GENERATION,
+  PRODUCT_LIMITS,
+} = require('./productVariant.constants');
 const { MEASUREMENT_KEY_PATTERN } = require('../product.constants');
 
 const ATTRIBUTE_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9]{0,39}$/;
@@ -28,11 +33,8 @@ function buildAttributeKey(attributes) {
   return JSON.stringify(sorted);
 }
 
-function normalizeSku(raw, { required = false } = {}) {
+function normalizeSku(raw) {
   if (raw === undefined || raw === null) {
-    if (required) {
-      throw invalid('sku is required');
-    }
     return undefined;
   }
   if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -43,6 +45,35 @@ function normalizeSku(raw, { required = false } = {}) {
     throw invalid(`sku must be at most ${PRODUCT_LIMITS.SKU_MAX} characters`);
   }
   return sku;
+}
+
+/**
+ * Uppercases and strips a fragment to [A-Z0-9] for SKU composition.
+ */
+function normalizeSkuFragment(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Deterministic base for an auto-generated SKU: the product slug (the stable
+ * catalog identifier) followed by the variant's attribute values in sorted
+ * key order, e.g. slug "premium-abaya" + { size: "52", color: "Black" } →
+ * `PREMIUMABAYA-52-BLACK`. Collisions are resolved with a `-<n>` suffix by
+ * the caller; the base itself is capped so any suffix fits SKU_MAX.
+ */
+function buildSkuBase(product, attributes) {
+  const slugBase = normalizeSkuFragment(product && product.slug ? product.slug : '')
+    .slice(0, SKU_GENERATION.BASE_MAX);
+  const base = slugBase || 'PROD';
+  const parts = Object.keys(attributes || {})
+    .sort()
+    .map((key) => normalizeSkuFragment(attributes[key]))
+    .filter(Boolean);
+  const valueFragment = parts.join('-').slice(0, SKU_GENERATION.VALUE_MAX);
+  const combined = valueFragment ? `${base}-${valueFragment}` : base;
+  return combined.slice(0, SKU_GENERATION.BASE_MAX);
 }
 
 function normalizeAttributes(raw) {
@@ -110,6 +141,9 @@ function assertNoMongoOperators(data) {
 /**
  * Validates + normalizes a single variant payload.
  * `partial=true` (variant PATCH) makes every field optional.
+ * `sku` is ALWAYS optional: when omitted the variant service auto-generates a
+ * unique SKU at creation time (the normal product form manages sizes, not
+ * SKUs). An explicitly provided SKU (legacy/manual) is validated as before.
  * Never accepts `productId` — a variant cannot move between products.
  */
 function validateVariantInput(raw, { partial = false } = {}) {
@@ -123,8 +157,6 @@ function validateVariantInput(raw, { partial = false } = {}) {
 
   if (raw.sku !== undefined) {
     value.sku = normalizeSku(raw.sku);
-  } else if (!partial) {
-    value.sku = normalizeSku(raw.sku, { required: true });
   }
 
   if (raw.attributes !== undefined) {
@@ -192,12 +224,19 @@ function collectVariantSizes(variants) {
 
 /**
  * MEASUREMENT-VARIANT SIZE CONSISTENCY (ADR-0013):
- * When a product has a measurement guide, every size row in the guide must
- * correspond to a size actually offered by the product's variants (no orphan
- * measurement rows). Non-sized products must not carry a guide.
+ * When a product carries a LEGACY structured measurement guide (with size
+ * rows), every size row in the guide must correspond to a size actually
+ * offered by the product's variants (no orphan measurement rows). Non-sized
+ * products must not carry such a guide.
+ *
+ * Image-only guides (the current format, `{ imageUrl }`) have no size rows and
+ * never require the product to offer sized variants.
  */
 function assertGuideMatchesVariantSizes(measurementGuide, variants) {
   if (!measurementGuide) {
+    return;
+  }
+  if (!Array.isArray(measurementGuide.sizes) || measurementGuide.sizes.length === 0) {
     return;
   }
   const offeredSizes = new Set(collectVariantSizes(variants));
@@ -208,7 +247,7 @@ function assertGuideMatchesVariantSizes(measurementGuide, variants) {
       ERROR_CODES.INVALID_MEASUREMENT_GUIDE
     );
   }
-  for (const row of measurementGuide.sizes || []) {
+  for (const row of measurementGuide.sizes) {
     if (!offeredSizes.has(row.size)) {
       throw new ApiError(
         400,
@@ -242,6 +281,7 @@ function createVariantService({ repository, productRepository } = {}) {
 
   const service = {
     buildAttributeKey,
+    buildSkuBase,
     collectVariantSizes,
     assertGuideMatchesVariantSizes,
     validateVariantInput,
@@ -254,14 +294,20 @@ function createVariantService({ repository, productRepository } = {}) {
      * Creates a single variant inside a transaction (`session`).
      * Friendly pre-checks (SKU + duplicate attributes) run against the
      * same session so the unique indexes remain the final consistency layer.
+     *
+     * When the client omits `sku`, a unique SKU is auto-generated from the
+     * product slug + attribute values (buildSkuBase) with a `-<n>` collision
+     * suffix; the global unique SKU index stays the final guard, and a
+     * duplicate-key race is retried with the next candidate.
      */
     async createVariant({ productId, raw, session } = {}) {
       const value = validateVariantInput(raw);
       const attributes = value.attributes || {};
       const attributeKey = buildAttributeKey(attributes);
-      const sku = value.sku;
+      const autoGenerateSku = value.sku === undefined;
+      const explicitSku = value.sku;
 
-      if (await service.existsBySku(sku, session)) {
+      if (explicitSku !== undefined && (await service.existsBySku(explicitSku, session))) {
         throw new ApiError(
           400,
           VARIANT_MESSAGES.VARIANT_SKU_ALREADY_EXISTS,
@@ -276,9 +322,12 @@ function createVariantService({ repository, productRepository } = {}) {
         );
       }
 
+      const product = autoGenerateSku
+        ? await productRepository.findById(productId, session ? { session } : {})
+        : null;
+
       const payload = {
         productId,
-        sku,
         attributes,
         attributeKey,
         sellingPriceOverride: value.sellingPriceOverride,
@@ -291,14 +340,52 @@ function createVariantService({ repository, productRepository } = {}) {
         }
       }
 
-      try {
-        const created = await repository.create(payload, session ? { session } : {});
-        return created;
-      } catch (err) {
-        if (service.isDuplicateKeyError(err)) {
-          throw service.mapDuplicateKeyError(err);
+      let attempts = 0;
+      while (true) {
+        payload.sku =
+          explicitSku !== undefined
+            ? explicitSku
+            : await service.resolveGeneratedSku(product, attributes, session, attempts);
+        try {
+          const created = await repository.create(payload, session ? { session } : {});
+          return created;
+        } catch (err) {
+          if (service.isDuplicateKeyError(err)) {
+            const friendly = service.mapDuplicateKeyError(err);
+            if (autoGenerateSku && friendly.code === ERROR_CODES.VARIANT_SKU_ALREADY_EXISTS) {
+              // A concurrent write claimed our candidate — bump the collision
+              // suffix and try again. `attempts` guarantees forward progress.
+              attempts += 1;
+              if (attempts >= SKU_GENERATION.MAX_ATTEMPTS) {
+                throw friendly;
+              }
+              continue;
+            }
+            throw friendly;
+          }
+          throw err;
         }
-        throw err;
+      }
+    },
+
+    /**
+     * Returns a globally unique SKU derived from `buildSkuBase`, appending a
+     * `-<n>` collision suffix until one is free. `startAttempt` skips already
+     * tried candidates (used on a duplicate-key race retry).
+     */
+    async resolveGeneratedSku(product, attributes, session, startAttempt = 0) {
+      const base = buildSkuBase(product, attributes);
+      let attempt = startAttempt;
+      let candidate;
+      while (true) {
+        attempt += 1;
+        if (attempt > SKU_GENERATION.MAX_ATTEMPTS) {
+          throw invalid('could not generate a unique SKU for this variant');
+        }
+        candidate = attempt === 1 ? base : `${base}-${attempt}`;
+        if (!(await service.existsBySku(candidate, session))) {
+          return candidate;
+        }
       }
     },
 
@@ -444,6 +531,7 @@ function createVariantService({ repository, productRepository } = {}) {
 module.exports = {
   createVariantService,
   buildAttributeKey,
+  buildSkuBase,
   validateVariantInput,
   collectVariantSizes,
   assertGuideMatchesVariantSizes,

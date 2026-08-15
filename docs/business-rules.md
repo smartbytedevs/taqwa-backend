@@ -149,8 +149,9 @@ to the frontend and never committed to the repository (see `.gitignore`).
 
 ### 10.5 Variants
 
-- Every product requires **at least one variant** on create; product + initial
-  variants commit **atomically in one MongoDB transaction**.
+- Variants are **optional** on create (`variants: []` or omitted → a product
+  with no variants). When provided, product + initial variants commit
+  **atomically in one MongoDB transaction**.
 - `sku` is trimmed + uppercased, **globally unique**, and **immutable after
   creation** — a PATCH that changes SKU is rejected with `400 INVALID_PRODUCT`
   ("SKU cannot be changed after creation").
@@ -165,12 +166,13 @@ to the frontend and never committed to the repository (see `.gitignore`).
 
 ### 10.6 Measurement guides
 
-- A `measurementGuide` is product-specific and optional: `{ unit, fields,
-  sizes }`. `fields[].key` matches `/^[a-zA-Z][a-zA-Z0-9]{0,59}$/`.
-- **Size consistency:** every `sizes[].size` must equal some variant's
-  `attributes.size`, and vice versa; non-sized variants cannot use a guide.
-  Every size row must supply every declared field. Violations →
-  `400 INVALID_MEASUREMENT_GUIDE`.
+- A `measurementGuide` is product-specific and optional: `{ imageUrl }` — an
+  http(s) URL of the guide image, uploaded through the media system and stored
+  with the product. Omit it or send `null`/`{}` for no guide.
+- Legacy structured guides (`{ unit, fields, sizes }`) are tolerated **on
+  existing records only** — new writes reject them (`400
+  INVALID_MEASUREMENT_GUIDE`), and the legacy size-consistency rule applies
+  only to those existing records.
 
 ### 10.7 Slugs & categories
 

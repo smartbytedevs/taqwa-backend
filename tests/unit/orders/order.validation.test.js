@@ -64,6 +64,35 @@ test('client-supplied zone / deliveryFee are rejected as server-derived', () => 
   }
 });
 
+test('an optional delivery email is accepted and normalized (trim + lowercase)', () => {
+  const { value } = validateCheckoutInput(
+    validBody({ delivery: { address: { ...VALID_ADDRESS, email: '  Guest@Example.COM ' } } })
+  );
+  assert.equal(value.delivery.address.email, 'guest@example.com');
+});
+
+test('a missing / null / blank delivery email is treated as absent', () => {
+  const absent = validateCheckoutInput(validBody()).value.delivery.address.email;
+  assert.equal(absent, null, 'absent email normalizes to null');
+  for (const email of [null, '', '   ']) {
+    const { value } = validateCheckoutInput(
+      validBody({ delivery: { address: { ...VALID_ADDRESS, email } } })
+    );
+    assert.equal(value.delivery.address.email, null, `blank email ${JSON.stringify(email)} normalizes to null`);
+  }
+});
+
+test('an invalid or oversized delivery email is rejected', () => {
+  const bad = ['not-an-email', 'a@b', '@example.com', 'guest@', 42, `${'a'.repeat(250)}@example.com`];
+  for (const email of bad) {
+    assert.throws(
+      () => validateCheckoutInput(validBody({ delivery: { address: { ...VALID_ADDRESS, email } } })),
+      (err) => err.code === ERROR_CODES.INVALID_DELIVERY_ADDRESS,
+      `email ${String(email).slice(0, 40)} must be rejected`
+    );
+  }
+});
+
 test('client money / totals / status / identity are rejected as unknown fields', () => {
   const badFields = {
     totals: { grandTotalMinorUnits: 1 },
@@ -100,11 +129,22 @@ test('MongoDB operator injection is rejected at every nesting level', () => {
   );
 });
 
-test('paymentMethod defaults to COD and accepts only COD or MANUAL', () => {
+test('paymentMethod defaults to COD and accepts COD, MANUAL, BKASH, BANK_TRANSFER and CARD', () => {
   assert.equal(validateCheckoutInput(validBody({ paymentMethod: undefined })).value.paymentMethod, PAYMENT_METHODS.COD);
-  assert.equal(validateCheckoutInput(validBody({ paymentMethod: PAYMENT_METHODS.MANUAL })).value.paymentMethod, PAYMENT_METHODS.MANUAL);
+  for (const method of [
+    PAYMENT_METHODS.COD,
+    PAYMENT_METHODS.MANUAL,
+    PAYMENT_METHODS.BKASH,
+    PAYMENT_METHODS.BANK_TRANSFER,
+    PAYMENT_METHODS.CARD,
+  ]) {
+    assert.equal(
+      validateCheckoutInput(validBody({ paymentMethod: method })).value.paymentMethod,
+      method
+    );
+  }
   assert.throws(
-    () => validateCheckoutInput(validBody({ paymentMethod: 'CARD' })),
+    () => validateCheckoutInput(validBody({ paymentMethod: 'UPI' })),
     (err) => err.code === ERROR_CODES.INVALID_ORDER
   );
 });

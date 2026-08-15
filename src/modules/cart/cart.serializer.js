@@ -31,6 +31,7 @@ function serializeCart(cart, lines) {
       productVariantId: String(item.productVariantId),
       productId: String(item.productId),
       quantity: item.quantity,
+      selectedSize: item.selectedSize ?? null,
       product: product
         ? { id: String(product._id || product.id), name: product.name, slug: product.slug }
         : null,

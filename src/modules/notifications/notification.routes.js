@@ -29,6 +29,13 @@ const defaultNotificationService = new NotificationService({
   emailService: defaultEmailService,
   enabled: config.notifications.enabled,
   dedupeWindowMs: config.notifications.dedupeWindowMs,
+  // Destination + dashboard deep-link base for the admin NEW ORDER email
+  // (ADMIN_ORDER_PLACED_EMAIL). Empty ADMIN_EMAIL simply disables it.
+  adminEmail: config.admin.email,
+  adminDashboardBaseUrl: config.admin.dashboardBaseUrl,
+  // Storefront base URL for the customer "Track Your Order" link in the
+  // ORDER_PLACED email. Empty simply leaves the CTA out of the email.
+  storefrontBaseUrl: config.storefront.baseUrl,
 });
 
 module.exports = {

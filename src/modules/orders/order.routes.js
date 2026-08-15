@@ -21,6 +21,7 @@ const InventoryMovement = require('../inventory/inventoryMovement.model');
 const { ReservationService } = require('../inventory/reservation.service');
 const authenticate = require('../../middlewares/authenticate');
 const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
+const resolveStorefrontCustomer = require('../../middlewares/resolveStorefrontCustomer');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
 const { defaultCourierService } = require('../courier/courier.routes');
@@ -54,9 +55,19 @@ const defaultOrderService = new OrderService({
 /**
  * Customer order router, mounted at /api/v1/orders.
  *
- * CUSTOMER-only and strictly customer-scoped: every service call passes
- * `req.user.id` as the customer id, so a customer can never read/mutate
- * another customer's orders (cross-customer reads → 404 ORDER_NOT_FOUND).
+ * CHECKOUT is guest-capable: the storefront customer gate accepts a verified
+ * Bearer token OR an `X-Guest-Id` guest identity (guests place orders without
+ * an account). Order history, detail, and cancel remain authenticated-CUSTOMER
+ * only — guest accounts are never exposed.
+ *
+ * Every customer-scoped service call passes `req.user.id` as the customer id,
+ * so a customer can never read/mutate another customer's orders
+ * (cross-customer reads → 404 ORDER_NOT_FOUND).
+ *
+ * `GET /status` is a PUBLIC order-status lookup that requires the order
+ * identifier AND the delivery phone (see `OrderService.lookupOrderStatus`), so
+ * a bare order id/number never reveals an order. It is registered before
+ * `GET /:id` so `:id` can never shadow the status path.
  *
  * `orderService`, `userService`, and `verifier` are injectable for tests;
  * production uses the defaults.
@@ -75,8 +86,14 @@ function createOrderRouter({
     authorizeRoles(ROLES.CUSTOMER),
   ];
 
-  router.post('/checkout', customer, controller.checkout);
+  const storefrontCustomer = [
+    resolveStorefrontCustomer({ verifier, userService }),
+    authorizeRoles(ROLES.CUSTOMER),
+  ];
+
+  router.post('/checkout', storefrontCustomer, controller.checkout);
   router.get('/', customer, controller.listOrders);
+  router.get('/status', controller.lookupOrderStatus);
   router.get('/:id', customer, controller.getOrder);
   router.post('/:id/cancel', customer, controller.cancelOrder);
 

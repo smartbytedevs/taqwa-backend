@@ -18,6 +18,16 @@ const { defaultRouter: courierRouter } = require('../modules/courier/courier.rou
 const { defaultRouter: returnRouter } = require('../modules/returns/return.routes');
 const { defaultAdminRouter: adminReturnRouter } = require('../modules/returns/adminReturn.routes');
 const { defaultAdminRefundRouter } = require('../modules/refunds/refund.routes');
+const { defaultRouter: reviewRouter } = require('../modules/reviews/review.routes');
+const { defaultAdminRouter: adminReviewRouter } = require('../modules/reviews/adminReview.routes');
+const { defaultRouter: expenseRouter } = require('../modules/expenses/expense.routes');
+const { defaultRouter: analyticsRouter } = require('../modules/analytics/analytics.routes');
+const { defaultRouter: outletRouter } = require('../modules/outlets/outlet.routes');
+const { defaultAdminRouter: adminOutletRouter } = require('../modules/outlets/adminOutlet.routes');
+const { defaultRouter: stockTransferRouter } = require('../modules/stockTransfers/stockTransfer.routes');
+const { defaultRouter: mediaRouter } = require('../modules/media/media.routes');
+const { defaultAdminRouter: adminCustomerRouter } = require('../modules/users/adminCustomer.routes');
+const { defaultAdminRouter: adminNotificationRouter } = require('../modules/notifications/adminNotification.routes');
 
 const router = Router();
 
@@ -50,6 +60,16 @@ v1.use('/admin/payments', adminPaymentRouter);
 v1.use('/admin/payment-methods', adminPaymentMethodRouter);
 v1.use('/admin/returns', adminReturnRouter);
 v1.use('/admin/refunds', defaultAdminRefundRouter);
+v1.use('/admin/reviews', adminReviewRouter);
+v1.use('/admin/expenses', expenseRouter);
+v1.use('/admin/analytics', analyticsRouter);
+v1.use('/outlets', outletRouter);
+v1.use('/admin/outlets', adminOutletRouter);
+v1.use('/admin/stock-transfers', stockTransferRouter);
+v1.use('/admin/media', mediaRouter);
+v1.use('/admin/customers', adminCustomerRouter);
+v1.use('/admin/notifications', adminNotificationRouter);
+v1.use('/products', reviewRouter);
 v1.use(courierRouter);
 
 router.use(API_BASE_PATH, v1);

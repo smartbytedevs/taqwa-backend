@@ -140,6 +140,7 @@ const PAGINATION = Object.freeze({
 const PRODUCT_MESSAGES = Object.freeze({
   LIST_FETCHED: 'Products retrieved successfully',
   PRODUCT_FETCHED: 'Product retrieved successfully',
+  AVAILABILITY_FETCHED: 'Product availability retrieved successfully',
   PRODUCT_CREATED: 'Product created successfully',
   PRODUCT_UPDATED: 'Product updated successfully',
   PRODUCT_NOT_FOUND: 'Product not found',
@@ -152,7 +153,6 @@ const PRODUCT_MESSAGES = Object.freeze({
   VARIANT_SKU_ALREADY_EXISTS: 'A variant with this SKU already exists',
   VARIANT_DUPLICATE_ATTRIBUTES:
     'A variant with the same attributes already exists for this product',
-  VARIANTS_REQUIRED: 'At least one variant is required',
   PURCHASE_PRICE_ADMIN_ONLY:
     'Only administrators can set or view purchase price information',
 });

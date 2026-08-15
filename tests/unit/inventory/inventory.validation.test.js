@@ -13,6 +13,7 @@ const {
 } = require('../../../src/modules/inventory/inventory.validation');
 const { ERROR_CODES } = require('../../../src/constants');
 
+const PRODUCT_ID = '507f1f77bcf86cd799439010';
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 
 function expectError(fn, code) {
@@ -31,6 +32,28 @@ test('INITIALIZE accepts a minimal valid body', () => {
   assert.equal(value.lowStockThreshold, undefined);
 });
 
+test('INITIALIZE accepts a Simple Product subject (productId with productVariantId: null)', () => {
+  const { value } = validateInitializeInput({
+    productId: PRODUCT_ID,
+    productVariantId: null,
+    onlineQuantity: 50,
+  });
+  assert.equal(value.productId, PRODUCT_ID);
+  assert.equal(value.productVariantId, null);
+  assert.equal(value.onlineQuantity, 50);
+});
+
+test('INITIALIZE accepts a ProductVariant subject (productId + productVariantId)', () => {
+  const { value } = validateInitializeInput({
+    productId: PRODUCT_ID,
+    productVariantId: VARIANT_ID,
+    onlineQuantity: 50,
+  });
+  assert.equal(value.productId, PRODUCT_ID);
+  assert.equal(value.productVariantId, VARIANT_ID);
+  assert.equal(value.onlineQuantity, 50);
+});
+
 test('INITIALIZE accepts explicit quantities', () => {
   const { value } = validateInitializeInput({
     productVariantId: VARIANT_ID,
@@ -43,11 +66,16 @@ test('INITIALIZE accepts explicit quantities', () => {
   assert.equal(value.lowStockThreshold, 2);
 });
 
-test('INITIALIZE rejects a malformed productVariantId', () => {
+test('INITIALIZE rejects a non-null malformed productVariantId but allows null', () => {
   expectError(
-    () => validateInitializeInput({ productVariantId: 'not-an-object-id' }),
+    () => validateInitializeInput({ productId: PRODUCT_ID, productVariantId: 'not-an-object-id' }),
     ERROR_CODES.INVALID_INVENTORY_OPERATION
   );
+  const { value } = validateInitializeInput({
+    productId: PRODUCT_ID,
+    productVariantId: null,
+  });
+  assert.equal(value.productVariantId, null);
 });
 
 test('INITIALIZE rejects negative and fractional quantities', () => {

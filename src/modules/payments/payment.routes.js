@@ -14,6 +14,7 @@ const { createPaymentController } = require('./payment.controller');
 const { createCloudinaryMediaService } = require('../../integrations/media/cloudinary/cloudinary.adapter');
 const authenticate = require('../../middlewares/authenticate');
 const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
+const resolveStorefrontCustomer = require('../../middlewares/resolveStorefrontCustomer');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
 const { defaultNotificationService } = require('../notifications/notification.routes');
@@ -39,6 +40,11 @@ const defaultPaymentService = new PaymentService({
  * /:orderId/payment). CUSTOMER-only and strictly customer-scoped: every
  * service call passes `req.user.id`, so cross-customer reads → 404.
  *
+ * The POST route (manual proof submission) is GUEST-capable: guests who
+ * checked out with a manual method (MANUAL/BKASH/BANK_TRANSFER) may submit
+ * their proof using the `X-Guest-Id` identity, exactly like an authenticated
+ * customer. The GET route stays authenticated-CUSTOMER only.
+ *
  * The POST route consumes multipart/form-data raw bytes (the proof file); the
  * `express.raw` limit is deliberately above the per-file cap so oversized
  * submissions surface as a clean 400 from the payment validator.
@@ -57,10 +63,15 @@ function createPaymentRouter({
     authorizeRoles(ROLES.CUSTOMER),
   ];
 
+  const storefrontCustomer = [
+    resolveStorefrontCustomer({ verifier, userService }),
+    authorizeRoles(ROLES.CUSTOMER),
+  ];
+
   router.get('/:orderId/payment', customer, controller.getPayment);
   router.post(
     '/:orderId/payment',
-    customer,
+    storefrontCustomer,
     require('express').raw({
       type: 'multipart/form-data',
       limit: PAYMENT_LIMITS.MULTIPART_BODY_MAX_BYTES,

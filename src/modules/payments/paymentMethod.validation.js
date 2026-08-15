@@ -7,7 +7,7 @@ const {
   PAYMENT_METHOD_TYPE_VALUES,
   PAYMENT_LIMITS,
   PAYMENT_METHOD_INPUT_FIELDS,
-  PAYMENT_METHOD_METADATA_FIELDS,
+  PAYMENT_METHOD_METADATA_FIELDS_BY_TYPE,
   PAYMENT_MESSAGES,
 } = require('./payment.constants');
 
@@ -75,7 +75,12 @@ function normalizeType(raw) {
   return raw;
 }
 
-function normalizeMetadata(raw) {
+/**
+ * Normalizes metadata against the type-specific allowlist. MANUAL methods
+ * accept the full legacy field set (bKash and bank transfer); CARD methods
+ * accept NO manual metadata — any key is rejected and the result is `{}`.
+ */
+function normalizeMetadata(raw, type) {
   if (raw === undefined || raw === null) {
     return {};
   }
@@ -87,10 +92,11 @@ function normalizeMetadata(raw) {
       throw invalidPaymentMethod(`MongoDB update operators are not allowed (found "${key}")`);
     }
   }
-  assertNoUnknownKeys(raw, PAYMENT_METHOD_METADATA_FIELDS, invalidPaymentMethod);
+  const allowedFields = PAYMENT_METHOD_METADATA_FIELDS_BY_TYPE[type] || [];
+  assertNoUnknownKeys(raw, allowedFields, invalidPaymentMethod);
 
   const metadata = {};
-  for (const field of PAYMENT_METHOD_METADATA_FIELDS) {
+  for (const field of allowedFields) {
     const value = raw[field];
     if (value === undefined || value === null || value === '') {
       metadata[field] = null;
@@ -139,12 +145,14 @@ function validatePaymentMethodCreate(body) {
   }
   assertNoUnknownKeys(body, PAYMENT_METHOD_INPUT_FIELDS, invalidPaymentMethod);
 
+  const type = normalizeType(body.type);
+
   return {
     value: {
       code: normalizeCode(body.code),
       displayName: normalizeDisplayName(body.displayName),
-      type: normalizeType(body.type),
-      metadata: normalizeMetadata(body.metadata),
+      type,
+      metadata: normalizeMetadata(body.metadata, type),
       isActive: body.isActive === undefined ? true : normalizeBoolean(body.isActive, 'isActive'),
       sortOrder: body.sortOrder === undefined ? 0 : normalizeSortOrder(body.sortOrder),
     },
@@ -175,7 +183,10 @@ function validatePaymentMethodUpdate(body) {
   const value = {};
   if (body.displayName !== undefined) value.displayName = normalizeDisplayName(body.displayName);
   if (body.type !== undefined) value.type = normalizeType(body.type);
-  if (body.metadata !== undefined) value.metadata = normalizeMetadata(body.metadata);
+  // Metadata is validated against the effective type in this body (defaults to
+  // MANUAL when the type is not being changed here; a CARD doc patched with
+  // metadata alone is caught in the service).
+  if (body.metadata !== undefined) value.metadata = normalizeMetadata(body.metadata, value.type || PAYMENT_METHOD_TYPES.MANUAL);
   if (body.isActive !== undefined) value.isActive = normalizeBoolean(body.isActive, 'isActive');
   if (body.sortOrder !== undefined) value.sortOrder = normalizeSortOrder(body.sortOrder);
 

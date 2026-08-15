@@ -6,10 +6,12 @@ const assert = require('node:assert/strict');
 const {
   createVariantService,
   buildAttributeKey,
+  buildSkuBase,
   validateVariantInput,
   collectVariantSizes,
   assertGuideMatchesVariantSizes,
 } = require('../../../../src/modules/products/variants/productVariant.service');
+const { PRODUCT_LIMITS } = require('../../../../src/modules/products/variants/productVariant.constants');
 const { ERROR_CODES } = require('../../../../src/constants');
 
 const PRODUCT_ID = '507f1f77bcf86cd799439011';
@@ -115,14 +117,28 @@ test('validateVariantInput rejects unknown keys and Mongo operators', () => {
   });
 });
 
-test('validateVariantInput requires sku unless partial', () => {
-  assert.throws(() => validateVariantInput({ attributes: { size: '52' } }), (err) => {
-    assert.match(err.message, /sku is required/);
-    return true;
-  });
+test('validateVariantInput treats sku as optional (auto-generation)', () => {
+  const value = validateVariantInput({ attributes: { size: '52' } });
+  assert.equal(value.sku, undefined, 'no sku → auto-generated at creation');
+  assert.equal(value.attributes.size, '52');
   const partial = validateVariantInput({ sellingPriceOverride: 1000 }, { partial: true });
   assert.equal(partial.sellingPriceOverride, 1000);
   assert.equal(partial.sku, undefined);
+});
+
+test('buildSkuBase composes slug + sorted attribute values', () => {
+  const product = { slug: 'premium-abaya' };
+  assert.equal(buildSkuBase(product, { color: 'Black', size: '52' }), 'PREMIUMABAYA-BLACK-52');
+  assert.ok(buildSkuBase(product, { size: '52' }).length <= PRODUCT_LIMITS.SKU_MAX);
+});
+
+test('buildSkuBase falls back to a generic prefix without a product slug', () => {
+  assert.equal(buildSkuBase(null, { size: '52' }), 'PROD-52');
+});
+
+test('buildSkuBase caps the base so a collision suffix still fits SKU_MAX', () => {
+  const base = buildSkuBase({ slug: 'x'.repeat(100) }, {});
+  assert.ok(base.length <= PRODUCT_LIMITS.SKU_MAX - 4, 'leaves room for -100 suffix');
 });
 
 test('validateVariantInput rejects invalid attributes and price overrides', () => {
@@ -201,6 +217,76 @@ test('createVariant maps a duplicate-key race to the friendly errors', async () 
     }),
     (err) => err.code === ERROR_CODES.VARIANT_DUPLICATE_ATTRIBUTES
   );
+});
+
+test('createVariant auto-generates a SKU from the product slug + attributes', async () => {
+  const repository = createStubVariantRepository();
+  const productRepository = createStubProductRepository({
+    findById: async () => ({ _id: PRODUCT_ID, slug: 'premium-abaya' }),
+  });
+  const service = makeService({ variantRepository: repository, productRepository });
+  const created = await service.createVariant({
+    productId: PRODUCT_ID,
+    raw: { attributes: { size: '52' } },
+  });
+  assert.equal(created.sku, 'PREMIUMABAYA-52');
+  assert.equal(created.attributeKey, buildAttributeKey({ size: '52' }));
+});
+
+test('createVariant keeps an explicitly provided SKU (legacy) without generating', async () => {
+  let findByIdCalls = 0;
+  const productRepository = createStubProductRepository({
+    findById: async () => {
+      findByIdCalls += 1;
+      return { _id: PRODUCT_ID, slug: 'premium-abaya' };
+    },
+  });
+  const service = makeService({ productRepository });
+  const created = await service.createVariant({
+    productId: PRODUCT_ID,
+    raw: { sku: 'LEGACY-9', attributes: { size: '52' } },
+  });
+  assert.equal(created.sku, 'LEGACY-9');
+  assert.equal(findByIdCalls, 0, 'no slug lookup when sku is explicit');
+});
+
+test('createVariant appends a collision suffix when the base SKU is taken', async () => {
+  const repository = createStubVariantRepository({
+    existsBySku: async (sku) => sku === 'PREMIUMABAYA-52',
+  });
+  const productRepository = createStubProductRepository({
+    findById: async () => ({ _id: PRODUCT_ID, slug: 'premium-abaya' }),
+  });
+  const service = makeService({ variantRepository: repository, productRepository });
+  const created = await service.createVariant({
+    productId: PRODUCT_ID,
+    raw: { attributes: { size: '52' } },
+  });
+  assert.equal(created.sku, 'PREMIUMABAYA-52-2');
+});
+
+test('createVariant retries with the next candidate on a SKU duplicate-key race', async () => {
+  const repository = createStubVariantRepository();
+  let createCalls = 0;
+  repository.create = async (data, options = {}) => {
+    createCalls += 1;
+    if (createCalls === 1) {
+      throw duplicateKeyError({ sku: 1 });
+    }
+    const created = { _id: VARIANT_ID, isActive: true, ...data };
+    repository.docs.push(created);
+    return created;
+  };
+  const productRepository = createStubProductRepository({
+    findById: async () => ({ _id: PRODUCT_ID, slug: 'premium-abaya' }),
+  });
+  const service = makeService({ variantRepository: repository, productRepository });
+  const created = await service.createVariant({
+    productId: PRODUCT_ID,
+    raw: { attributes: { size: '52' } },
+  });
+  assert.equal(createCalls, 2, 'retried exactly once');
+  assert.equal(created.sku, 'PREMIUMABAYA-52-2', 'suffix advanced on retry');
 });
 
 test('updateVariant throws 404 for an unknown variant', async () => {
@@ -328,6 +414,18 @@ test('assertGuideMatchesVariantSizes requires sized variants and offered sizes',
     assertGuideMatchesVariantSizes({ sizes: [{ size: '52' }] }, [{ attributes: { size: '52' } }])
   );
   assert.doesNotThrow(() => assertGuideMatchesVariantSizes(null, []));
+});
+
+test('assertGuideMatchesVariantSizes ignores image-only guides (no size rows)', () => {
+  assert.doesNotThrow(() =>
+    assertGuideMatchesVariantSizes({ imageUrl: 'https://cdn.example.com/guide.jpg' }, [])
+  );
+  assert.doesNotThrow(() =>
+    assertGuideMatchesVariantSizes(
+      { imageUrl: 'https://cdn.example.com/guide.jpg' },
+      [{ attributes: { color: 'Black' } }]
+    )
+  );
 });
 
 test('createVariantService requires its dependencies', () => {

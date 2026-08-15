@@ -199,16 +199,50 @@ test('createProduct writes product + variants through the transaction with the s
   assert.ok(work, 'transaction work executed');
 });
 
-test('createProduct requires at least one variant', async () => {
+test('createProduct creates a product with no variants (variants omitted)', async () => {
+  const { service, productRepository, variantRepository } = makeService();
+  const result = await service.createProduct(
+    { name: 'Plain Abaya', categoryId: CATEGORY_ID, sellingPrice: 100000 },
+    { role: ROLES.ADMIN }
+  );
+  assert.equal(result.name, 'Plain Abaya');
+  assert.equal(productRepository.docs.length, 1, 'product persisted');
+  assert.equal(variantRepository.docs.length, 0, 'no variants created');
+  assert.deepEqual(result.variants, [], 'response carries an empty variants list');
+});
+
+test('createProduct creates a product with an explicit empty variants array', async () => {
+  const { service, variantRepository } = makeService();
+  const result = await service.createProduct(
+    createPayload({ variants: [] }),
+    { role: ROLES.ADMIN }
+  );
+  assert.equal(result.slug, 'premium-abaya');
+  assert.equal(variantRepository.docs.length, 0, 'no variants created');
+  assert.deepEqual(result.variants, []);
+});
+
+test('createProduct still rejects invalid variant payloads when variants are provided', async () => {
   const { service } = makeService();
   await assert.rejects(
-    service.createProduct({ name: 'X', categoryId: CATEGORY_ID, sellingPrice: 1000 }),
+    service.createProduct(createPayload({ variants: [{ attributes: { '1bad': 'x' } }] })),
     (err) => {
       assert.equal(err.statusCode, 400);
-      assert.equal(err.message, 'At least one variant is required');
+      assert.equal(err.code, ERROR_CODES.INVALID_VARIANT);
       return true;
     }
   );
+});
+
+test('createProduct auto-generates a SKU when a variant omits it', async () => {
+  const { service, variantRepository } = makeService();
+  const result = await service.createProduct(
+    createPayload({ variants: [{ attributes: { size: '52' } }] }),
+    { role: ROLES.ADMIN }
+  );
+  assert.equal(result.variants.length, 1);
+  assert.equal(variantRepository.docs[0].sku, 'PREMIUMABAYA-52');
+  assert.equal(variantRepository.docs[0].attributeKey, buildAttributeKey({ size: '52' }));
 });
 
 test('createProduct rejects an inactive category', async () => {
@@ -228,10 +262,23 @@ test('createProduct rejects a missing category', async () => {
   await assert.rejects(service.createProduct(createPayload()), (err) => err.statusCode === 400);
 });
 
-test('createProduct rejects a measurement guide on a product without sized variants', async () => {
+test('createProduct accepts an image-only measurement guide without sized variants', async () => {
+  const { service } = makeService();
+  const result = await service.createProduct(
+    createPayload({
+      variants: [],
+      measurementGuide: { imageUrl: 'https://cdn.example.com/guide.jpg' },
+    }),
+    { role: ROLES.ADMIN }
+  );
+  assert.equal(result.measurementGuide.imageUrl, 'https://cdn.example.com/guide.jpg');
+  assert.deepEqual(result.variants, []);
+});
+
+test('createProduct rejects legacy structured measurement guides', async () => {
   const { service } = makeService();
   const payload = createPayload({
-    variants: [{ sku: 'ABAYA-DEFAULT' }],
+    variants: [{ sku: 'ABAYA-52', attributes: { size: '52' } }],
     measurementGuide: {
       unit: 'inch',
       fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],

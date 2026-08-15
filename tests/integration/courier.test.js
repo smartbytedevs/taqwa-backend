@@ -63,6 +63,12 @@ async function dispatch(baseUrl, orderId, token = tokens.tokenStaff, body = {}) 
   return request('POST', `${baseUrl}${dispatchUrl(orderId)}`, token, body);
 }
 
+async function adminOrderStatus(baseUrl, orderId) {
+  const res = await request('GET', `${baseUrl}/api/v1/admin/orders/${orderId}`, tokens.tokenStaff);
+  assert.equal(res.status, 200);
+  return (await res.json()).data.order.status;
+}
+
 function webhook(baseUrl, body, signature = WEBHOOK_SECRET, headers = {}) {
   const headerMap = { ...headers };
   if (signature) {
@@ -122,7 +128,70 @@ test('dispatch requires a CONFIRMED order (409 COURIER_DISPATCH_NOT_ALLOWED)', w
   }
 ));
 
-test('staff dispatches a confirmed order; re-dispatch is idempotent; webhook delivers it', withServer(
+test('manual-method orders (BKASH) cannot be confirmed until the payment is VERIFIED', withServer(
+  () => withApp(),
+  async (baseUrl, repos) => {
+    await seedCartViaApi(baseUrl, tokens.tokenCustomer, [{ productVariantId: V1, quantity: 1 }]);
+    const { order } = await checkout(
+      baseUrl,
+      tokens.tokenCustomer,
+      'bkash-dispatch',
+      checkoutBody({ paymentMethod: 'BKASH' })
+    );
+    assert.equal(order.paymentMethod, 'BKASH');
+    assert.equal(order.totals.grandTotalMinorUnits, 100000);
+
+    const blocked = await request(
+      'POST',
+      `${baseUrl}/api/v1/admin/orders/${order.id}/confirm`,
+      tokens.tokenAdmin,
+      {}
+    );
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).error.code, ERROR_CODES.ORDER_CONFIRMATION_NOT_ALLOWED);
+
+    await repos.paymentRepo.create({ orderId: order.id, status: 'VERIFIED', statusHistory: [] });
+
+    const confirm = await request(
+      'POST',
+      `${baseUrl}/api/v1/admin/orders/${order.id}/confirm`,
+      tokens.tokenAdmin,
+      {}
+    );
+    assert.equal(confirm.status, 200);
+
+    const res = await dispatch(baseUrl, order.id);
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.data.shipment.status, 'ACTIVE');
+    assert.equal(
+      body.data.shipment.amountToCollectMinorUnits,
+      0,
+      'a VERIFIED payment is not collected again at the door'
+    );
+  }
+));
+
+test('dispatch auto-advances a PROCESSING order to DISPATCHED', withServer(
+  () => withApp(),
+  async (baseUrl, repos) => {
+    const { order } = await confirmedOrder(baseUrl, 'processing-dispatch');
+    const process = await request('POST', `${baseUrl}/api/v1/admin/orders/${order.id}/process`, tokens.tokenStaff, {});
+    assert.equal(process.status, 200);
+    assert.equal(repos.orderRepo.docs[0].status, 'PROCESSING');
+
+    const res = await dispatch(baseUrl, order.id);
+    assert.equal(res.status, 201);
+    assert.equal(repos.shipmentRepo.docs[0].status, 'ACTIVE');
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'successful dispatch auto-advances a PROCESSING order to DISPATCHED'
+    );
+  }
+));
+
+test('staff dispatches a confirmed order; re-dispatch is idempotent; ship/deliver are staff steps', withServer(
   () => withApp(),
   async (baseUrl, repos) => {
     const { order } = await confirmedOrder(baseUrl, 'happy-path');
@@ -135,6 +204,11 @@ test('staff dispatches a confirmed order; re-dispatch is idempotent; webhook del
     const consignmentId = firstBody.data.shipment.consignmentId;
     assert.match(consignmentId, /^MOCK-\d+$/);
     assert.equal(firstBody.data.shipment.fees.providerDeliveryFeeMinorUnits, 6000);
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'dispatch moves a CONFIRMED order to DISPATCHED'
+    );
 
     const again = await dispatch(baseUrl, order.id);
     assert.equal(again.status, 201);
@@ -143,6 +217,18 @@ test('staff dispatches a confirmed order; re-dispatch is idempotent; webhook del
     const hook = await webhook(baseUrl, deliveredWebhookBody(consignmentId, order.orderNumber));
     assert.equal(hook.status, 200);
     assert.equal(repos.shipmentRepo.docs[0].status, 'DELIVERED');
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'provider DELIVERED never auto-delivers the order'
+    );
+
+    const shipped = await request('POST', `${baseUrl}/api/v1/admin/orders/${order.id}/ship`, tokens.tokenStaff, {});
+    assert.equal(shipped.status, 200);
+    assert.equal((await shipped.json()).data.order.status, 'SHIPPED');
+    const delivered = await request('POST', `${baseUrl}/api/v1/admin/orders/${order.id}/deliver`, tokens.tokenStaff, {});
+    assert.equal(delivered.status, 200);
+    assert.equal((await delivered.json()).data.order.status, 'DELIVERED');
 
     const detail = await request('GET', `${baseUrl}/api/v1/admin/shipments/${repos.shipmentRepo.docs[0]._id}`, tokens.tokenStaff);
     assert.equal(detail.status, 200);
@@ -198,7 +284,7 @@ test('webhook rejects a missing or wrong signature (401)', withServer(
   }
 ));
 
-test('webhook matches by merchant_order_id and cancels the shipment', withServer(
+test('webhook matches by merchant_order_id and cancels the shipment (order unchanged)', withServer(
   () => withApp(),
   async (baseUrl, repos) => {
     const { order } = await confirmedOrder(baseUrl, 'webhook-by-ref');
@@ -212,6 +298,11 @@ test('webhook matches by merchant_order_id and cancels the shipment', withServer
     });
     assert.equal(hook.status, 200);
     assert.equal(repos.shipmentRepo.docs[0].status, 'CANCELLED');
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'a courier CANCELLED webhook never changes the order'
+    );
 
     const tracking = await request('GET', `${baseUrl}/api/v1/orders/${order.id}/tracking`, tokens.tokenCustomer);
     assert.equal((await tracking.json()).data.tracking.status, 'CANCELLED');
@@ -252,7 +343,7 @@ test('provider rejection marks the shipment FAILED; retry dispatches it', withSe
   }
 ));
 
-test('an ACTIVE shipment can be cancelled through the provider', withServer(
+test('an ACTIVE shipment can be cancelled through the provider (order unchanged)', withServer(
   () => withApp(),
   async (baseUrl, repos) => {
     const { order } = await confirmedOrder(baseUrl, 'cancel-flow');
@@ -264,6 +355,11 @@ test('an ACTIVE shipment can be cancelled through the provider', withServer(
     assert.equal(cancel.status, 200);
     assert.equal((await cancel.json()).data.shipment.status, 'CANCELLED');
     assert.equal(repos.courierService.provider._harness._registry.get(consignmentId).status, 'Cancelled');
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'admin shipment cancel is decoupled from the order'
+    );
   }
 ));
 
@@ -309,6 +405,11 @@ test('confirming an order auto-dispatches it when enabled', withServer(
     assert.equal(repos.shipmentRepo.docs.length, 1, 'confirmation created a shipment');
     assert.equal(repos.shipmentRepo.docs[0].status, 'ACTIVE', 'shipment auto-dispatched');
     assert.match(repos.shipmentRepo.docs[0].consignmentId, /^MOCK-\d+$/);
+    assert.equal(
+      await adminOrderStatus(baseUrl, order.id),
+      'DISPATCHED',
+      'auto-dispatch moves the order to DISPATCHED'
+    );
   }
 ));
 

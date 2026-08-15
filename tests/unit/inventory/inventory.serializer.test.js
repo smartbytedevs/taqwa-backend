@@ -9,17 +9,20 @@ const {
   isLowStock,
   isOutOfStock,
   serializeInventory,
+  serializeUninitializedProduct,
   serializeInventoryMovement,
   serializeReservation,
 } = require('../../../src/modules/inventory/inventory.serializer');
 
 const INVENTORY_ID = '507f1f77bcf86cd799439001';
+const PRODUCT_ID = '507f1f77bcf86cd799439010';
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 const USER_ID = 'usr-admin-1';
 
 function inventoryDoc(overrides = {}) {
   return {
     _id: INVENTORY_ID,
+    productId: PRODUCT_ID,
     productVariantId: VARIANT_ID,
     onlineQuantity: 20,
     offlineQuantity: 5,
@@ -53,18 +56,23 @@ test('serializeInventory exposes only the public inventory fields', () => {
     'availableOnlineQuantity',
     'createdAt',
     'id',
+    'isInitialized',
     'isLowStock',
     'isOutOfStock',
     'lowStockThreshold',
     'offlineQuantity',
     'onlineQuantity',
+    'outletId',
+    'productId',
     'productVariantId',
     'reservedQuantity',
     'totalPhysicalQuantity',
     'updatedAt',
   ]);
   assert.equal(serialized.id, INVENTORY_ID);
+  assert.equal(serialized.productId, PRODUCT_ID);
   assert.equal(serialized.productVariantId, VARIANT_ID);
+  assert.equal(serialized.isInitialized, true);
   assert.equal(serialized.onlineQuantity, 20);
   assert.equal(serialized.availableOnlineQuantity, 17);
   assert.equal(serialized.totalPhysicalQuantity, 25);
@@ -73,6 +81,25 @@ test('serializeInventory exposes only the public inventory fields', () => {
   assert.equal(serialized.createdAt, '2026-01-01T00:00:00.000Z');
   assert.equal(serialized._id, undefined);
   assert.equal(serialized.__v, undefined);
+});
+
+test('serializeUninitializedProduct is a zeroed Not-initialized row, never a record', () => {
+  const serialized = serializeUninitializedProduct({
+    _id: PRODUCT_ID,
+    name: 'Simple Hijab',
+    isActive: true,
+  });
+  assert.equal(serialized.id, null, 'no inventory record exists');
+  assert.equal(serialized.productId, PRODUCT_ID);
+  assert.equal(serialized.productVariantId, null);
+  assert.equal(serialized.productName, 'Simple Hijab');
+  assert.equal(serialized.isInitialized, false);
+  assert.equal(serialized.onlineQuantity, 0);
+  assert.equal(serialized.availableOnlineQuantity, 0);
+  assert.equal(serialized.totalPhysicalQuantity, 0);
+  assert.equal(serialized.isOutOfStock, true);
+  assert.equal(serialized.createdAt, null);
+  assert.equal(serialized.updatedAt, null);
 });
 
 test('serializeInventoryMovement exposes only ledger fields', () => {
@@ -123,6 +150,15 @@ test('serializeReservation exposes only reservation fields', () => {
   assert.equal(serialized.resolvedBy, USER_ID);
   assert.equal(serialized._id, undefined);
   assert.equal(serialized.__v, undefined);
+});
+
+test('serializes a Simple Product subject with a nullable productVariantId', () => {
+  const serialized = serializeInventory(
+    inventoryDoc({ productId: PRODUCT_ID, productVariantId: null })
+  );
+  assert.equal(serialized.productId, PRODUCT_ID);
+  assert.equal(serialized.productVariantId, null, 'simple products serialize a null variant id');
+  assert.equal(serialized.outletId, null);
 });
 
 test('serializeInventory tolerates zero/undefined quantities (out-of-stock)', () => {

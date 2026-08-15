@@ -135,6 +135,36 @@ function normalizeExpiresAt(raw) {
   throw invalid('expiresAt must be a valid date or null');
 }
 
+/**
+ * Normalizes the inventory SUBJECT of a stock command.
+ *
+ * A subject is either a Simple Product or a ProductVariant:
+ *   - `productId` only           → Simple Product (`productVariantId: null`)
+ *   - `productId` + `productVariantId` → ProductVariant subject
+ *   - `productVariantId` only    → legacy variant subject (the service resolves
+ *                                  the owning productId from the variant)
+ *
+ * At least one of `productId` / `productVariantId` is required and every
+ * provided id must be a valid 24-hex ObjectId.
+ */
+function normalizeSubject(raw) {
+  const hasProductId = raw.productId !== undefined && raw.productId !== null;
+  const hasVariantId = raw.productVariantId !== undefined && raw.productVariantId !== null;
+  if (!hasProductId && !hasVariantId) {
+    throw invalid('productId or productVariantId is required');
+  }
+  const value = {};
+  if (hasProductId) {
+    value.productId = assertObjectId(raw.productId, 'productId');
+  }
+  if (hasVariantId) {
+    value.productVariantId = assertObjectId(raw.productVariantId, 'productVariantId');
+  } else {
+    value.productVariantId = null;
+  }
+  return value;
+}
+
 function normalizeProductVariantId(raw) {
   if (raw === undefined || raw === null) {
     throw invalid('productVariantId is required');
@@ -151,8 +181,11 @@ function validateCommand(body, fields) {
 function validateInitializeInput(body) {
   const { value: raw } = validateCommand(body, INVENTORY_INPUT_FIELDS.INITIALIZE);
   const value = {
-    productVariantId: normalizeProductVariantId(raw.productVariantId),
+    ...normalizeSubject(raw),
   };
+  if (raw.outletId !== undefined && raw.outletId !== null) {
+    value.outletId = assertObjectId(raw.outletId, 'outletId');
+  }
   if (raw.onlineQuantity !== undefined) {
     value.onlineQuantity = assertNonNegativeInteger(
       raw.onlineQuantity,
@@ -181,7 +214,7 @@ function validateStockInInput(body) {
   const { value: raw } = validateCommand(body, INVENTORY_INPUT_FIELDS.STOCK_IN);
   return {
     value: {
-      productVariantId: normalizeProductVariantId(raw.productVariantId),
+      ...normalizeSubject(raw),
       location: assertLocation(raw.location, 'location'),
       quantity: assertPositiveInteger(raw.quantity, 'quantity', INVENTORY_LIMITS.QUANTITY_MAX),
       reason: normalizeReason(raw.reason),
@@ -193,7 +226,7 @@ function validateStockOutInput(body) {
   const { value: raw } = validateCommand(body, INVENTORY_INPUT_FIELDS.STOCK_OUT);
   return {
     value: {
-      productVariantId: normalizeProductVariantId(raw.productVariantId),
+      ...normalizeSubject(raw),
       location: assertLocation(raw.location, 'location'),
       quantity: assertPositiveInteger(raw.quantity, 'quantity', INVENTORY_LIMITS.QUANTITY_MAX),
       reason: normalizeReason(raw.reason),
@@ -210,7 +243,7 @@ function validateTransferInput(body) {
   }
   return {
     value: {
-      productVariantId: normalizeProductVariantId(raw.productVariantId),
+      ...normalizeSubject(raw),
       fromLocation,
       toLocation,
       quantity: assertPositiveInteger(raw.quantity, 'quantity', INVENTORY_LIMITS.QUANTITY_MAX),
@@ -230,7 +263,7 @@ function validateAdjustInput(body) {
   }
   return {
     value: {
-      productVariantId: normalizeProductVariantId(raw.productVariantId),
+      ...normalizeSubject(raw),
       location: assertLocation(raw.location, 'location'),
       quantity,
       reason: normalizeReason(raw.reason),

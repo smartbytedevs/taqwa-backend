@@ -1,6 +1,6 @@
 # Taqwa Backend — RBAC Matrix
 
-Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08); returns + refunds matrix finalized (Phase 10); notifications implemented (Phase 11) as an internal infrastructure module with no HTTP routes**
+Status: **Enforcement implemented (Phase 02); authoritative application roles established (Phase 03); categories matrix finalized (Phase 04); products matrix finalized (Phase 05); inventory matrix finalized (Phase 06); cart + orders matrix finalized (Phase 07); payments + payment-methods matrix finalized (Phase 08); returns + refunds matrix finalized (Phase 10); notifications implemented (Phase 11) as an internal infrastructure module; admin customers + notifications read surface finalized (Phase 15)**
 
 ## 1. Roles
 
@@ -226,7 +226,7 @@ no gateway capture, no auto-verify, and no payment DELETE.
 
 | Action | Endpoint | Public (no auth) | `CUSTOMER` | `STAFF` | `ADMIN` |
 | ------ | -------- | ---------------- | ---------- | ------- | ------- |
-| List active payment methods | `GET /api/v1/payment-methods` | ❌ | ✅ | ❌ | ❌ |
+| List active payment methods | `GET /api/v1/payment-methods` | ✅ | ✅ | ✅ | ✅ |
 | My payment for an order | `GET /api/v1/orders/:orderId/payment` | ❌ | ✅ (own) | ❌ | ❌ |
 | Submit payment (multipart proof) | `POST /api/v1/orders/:orderId/payment` | ❌ | ✅ (own) | ❌ | ❌ |
 | List payments | `GET /api/v1/admin/payments` | ❌ | ❌ | ✅ | ✅ |
@@ -239,6 +239,9 @@ no gateway capture, no auto-verify, and no payment DELETE.
 
 Notes:
 
+- `GET /api/v1/payment-methods` is **public** (no auth chain; CHUNK 14A) and
+  returns ACTIVE methods for every role — customers authenticate only when they
+  actually need to submit a payment or place an order.
 - Customer routes compose `authenticate → resolveCurrentUser →
   authorizeRoles(ROLES.CUSTOMER)`; the ownership layer (customer id filtering
   inside `PaymentService`) applies on top. Cross-customer payment reads and
@@ -301,7 +304,96 @@ Notes:
 - The customer cannot cancel an `APPROVED` (or later) return — only `PENDING`;
   later states require staff (admin cancel).
 
-### 5.7 Other modules
+### 5.7 Reviews (decided — Phase 12)
+
+Product reviews: public `APPROVED`-only reads, `CUSTOMER` submission (identity
+ALWAYS from `req.user.id`, every review created `PENDING`), and **`ADMIN`-only**
+moderation (approve/reject). Reviews do not exist without an ACTIVE product
+(unknown/inactive product → `404` `PRODUCT_NOT_FOUND` on public and customer
+surfaces). The acting moderator id is always `req.user.id`; body/query
+`customerId`/`status`/`approvedBy`/`performedBy`/`role` are rejected or ignored.
+Approve/reject is an atomic conditional transition guarded on the current
+status; both outcomes are terminal (no moderation reversal).
+
+| Action | Endpoint | Public (no auth) | `CUSTOMER` | `STAFF` | `ADMIN` |
+| ------ | -------- | ---------------- | ---------- | ------- | ------- |
+| List a product's APPROVED reviews + rating summary | `GET /api/v1/products/:productId/reviews` | ✅ | ✅ | ✅ | ✅ |
+| Submit a review (created PENDING) | `POST /api/v1/products/:productId/reviews` | ❌ | ✅ | ❌ | ❌ |
+| List reviews (moderation queue, status filter) | `GET /api/v1/admin/reviews` | ❌ | ❌ | ❌ | ✅ |
+| One review (admin view) | `GET /api/v1/admin/reviews/:id` | ❌ | ❌ | ❌ | ✅ |
+| Approve review | `POST /api/v1/admin/reviews/:id/approve` | ❌ | ❌ | ❌ | ✅ |
+| Reject review | `POST /api/v1/admin/reviews/:id/reject` | ❌ | ❌ | ❌ | ✅ |
+| Force a status / impersonate identity / edit or delete a review | *(no endpoint — server-derived PENDING + terminal moderation only)* | ❌ | ❌ | ❌ | ❌ |
+
+Notes:
+
+- The public read is intentionally unauthenticated — it mirrors the storefront
+  catalog (ACTIVE products only) and returns only `APPROVED` reviews; PENDING/
+  REJECTED reviews and `customerId` are never exposed by public/customer
+  surfaces.
+- Customer submission routes compose `authenticate → resolveCurrentUser →
+  authorizeRoles(ROLES.CUSTOMER)`. The customer id and display-name snapshot
+  come exclusively from `req.user`; the create-body allowlist rejects
+  `customerId`/`status`/`approvedBy` and Mongo operators.
+- Admin review routes compose `authenticate → resolveCurrentUser →
+  authorizeRoles(ROLES.ADMIN)` — moderation is **ADMIN-only**, so `STAFF` gets
+  `403` `FORBIDDEN` (unlike payments/returns, where STAFF may review).
+- A JWT `role` claim, `X-Role` header, `?role=` query, or body `role` cannot
+  elevate a CUSTOMER into moderation or a STAFF into an ADMIN grant — the
+  stored application role is authoritative.
+- There is deliberately **no purchase-verification rule** for reviews.
+
+### 5.8 Admin Customers (decided — Phase 15)
+
+ADMIN-only read surface over the existing application `User` collection:
+list + detail of all application users (customers, plus any `STAFF`/`ADMIN`
+accounts) with validated `role`/`status` filters. There are **no customer
+mutation endpoints** in this phase — the surface only reads records the auth
+flow or trusted provisioning created.
+
+| Action | Endpoint | Public (no auth) | `CUSTOMER` | `STAFF` | `ADMIN` |
+| ------ | -------- | ---------------- | ---------- | ------- | ------- |
+| List users (role/status filter) | `GET /api/v1/admin/customers` | ❌ | ❌ | ❌ | ✅ |
+| One user (admin view) | `GET /api/v1/admin/customers/:id` | ❌ | ❌ | ❌ | ✅ |
+| Suspend/disable/edit/delete a customer | *(no endpoint — future work)* | ❌ | ❌ | ❌ | ❌ |
+
+Notes:
+
+- Routes compose `authenticate → resolveCurrentUser →
+  authorizeRoles(ROLES.ADMIN)` — **ADMIN-only**, so `STAFF` gets `403`
+  `FORBIDDEN` (consistent with reviews/analytics, not with payments/returns
+  where STAFF may review).
+- The admin serializer never exposes `authProviderId` — authentication
+  identifiers stay inside the backend.
+- Query `role`/`status` values are validated against the real `ROLES` /
+  `ACCOUNT_STATUSES` enums; unknown values → `400` `INVALID_USER_ROLE` /
+  `INVALID_USER_STATUS`.
+
+### 5.9 Admin Notifications (decided — Phase 15)
+
+ADMIN-only **read** surface over the internal notification audit trail
+(Phase 11, ADR-0019). Delivery remains internal (`maybeNotify` after committed
+business operations); the `Notification` document has no read/unread state, so
+no mark-as-read, inbox, or management endpoints exist.
+
+| Action | Endpoint | Public (no auth) | `CUSTOMER` | `STAFF` | `ADMIN` |
+| ------ | -------- | ---------------- | ---------- | ------- | ------- |
+| List notifications (status/eventType filter) | `GET /api/v1/admin/notifications` | ❌ | ❌ | ❌ | ✅ |
+| One notification (admin view) | `GET /api/v1/admin/notifications/:id` | ❌ | ❌ | ❌ | ✅ |
+| Send / retry / mark-read a notification | *(no endpoint — delivery is internal, no read state)* | ❌ | ❌ | ❌ | ❌ |
+
+Notes:
+
+- Routes compose `authenticate → resolveCurrentUser →
+  authorizeRoles(ROLES.ADMIN)` — **ADMIN-only**; `STAFF`/`CUSTOMER` get `403`.
+- Only the safe `toNotificationOutput` shape is serialized — the internal
+  `payload` audit snapshot never leaves the backend; consumers correlate via
+  `entityRef`.
+- Query `status`/`eventType` values are validated against the real enums;
+  unknown values → `400` `INVALID_NOTIFICATION_STATUS` /
+  `INVALID_NOTIFICATION_EVENT_TYPE`.
+
+### 5.10 Other modules
 
 The per-module permission matrix for the remaining business modules will be
 finalized as each module is implemented (Phase 11+). The route-group mapping in
@@ -311,7 +403,9 @@ finalized as each module is implemented (Phase 11+). The route-group mapping in
 `tests/integration/inventory.test.js`, `tests/integration/cart.test.js`,
 `tests/integration/orders.test.js`, `tests/integration/adminOrders.test.js`,
 `tests/integration/payments.test.js`, `tests/unit/returns/`,
-`tests/unit/refunds/`).
+`tests/unit/refunds/`, `tests/unit/reviews/`,
+`tests/integration/reviews.test.js`, `tests/integration/adminCustomers.test.js`,
+`tests/integration/adminNotifications.test.js`).
 
 Note: the courier module (Phase 09, ADR-0017) is implemented — ADMIN/STAFF
 dispatch/retry/cancel/list shipments and CUSTOMER reads own tracking — but its
@@ -334,6 +428,12 @@ phase is fully documented here.
   ADMIN/STAFF review + ADMIN-only method management): **decided** (Phase 08).
 - Returns & refunds permission matrix (customer-scoped return requests +
   ADMIN/STAFF review + ADMIN/STAFF refund processing): **decided** (Phase 10).
+- Reviews permission matrix (public APPROVED reads + CUSTOMER submission +
+  ADMIN-only moderation): **decided** (Phase 12).
+- Admin customers permission matrix (ADMIN-only read list/detail): **decided**
+  (Phase 15).
+- Admin notifications permission matrix (ADMIN-only read audit surface):
+  **decided** (Phase 15).
 - Per-module permission matrix (remaining modules): **planned** (with each business module).
 - Ownership checks (customer-scoped cart/orders): **implemented** (Phase 07, in
   the domain services; cross-customer order reads → 404).

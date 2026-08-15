@@ -4,8 +4,10 @@
  * Inventory, Stock Ledger & Reservation constants (Phase 06, ADR-0014).
  *
  * Stock locations, movement (ledger) types, reservation statuses, limits, and
- * messages. Inventory is per `ProductVariant` and NEVER duplicates
- * product/variant catalog data (name/slug/size/color/SKU live in the catalog).
+ * messages. Inventory is per SUBJECT and NEVER duplicates catalog data
+ * (name/slug/size/color/SKU live in the catalog). A subject is either a Simple
+ * Product (`productId`, `productVariantId: null`) or a ProductVariant
+ * (`productId` + `productVariantId`).
  */
 
 /**
@@ -42,6 +44,13 @@ const STOCK_LOCATION_VALUES = Object.freeze([
  * - RETURN_RESTOCK         onlineQuantity += quantity (Phase 10, ADR-0018:
  *                          stock returned by a COMPLETED return; quantity is
  *                          a POSITIVE magnitude, toLocation = ONLINE)
+ * - TRANSFER_OUT           source outlet stock -= quantity (Phase 14: an
+ *                          outlet-to-outlet StockTransfer leaves its source;
+ *                          `outletId` identifies the source outlet, locations
+ *                          are null because the move spans two Inventory docs)
+ * - TRANSFER_IN            destination outlet stock += quantity (Phase 14: an
+ *                          outlet-to-outlet StockTransfer arrives at its
+ *                          destination; `outletId` identifies the destination)
  *
  * Corrections are always NEW movements — there is no update/delete of a
  * movement and no generic inventory PATCH.
@@ -56,6 +65,8 @@ const MOVEMENT_TYPES = Object.freeze({
   RESERVATION_RELEASE: 'RESERVATION_RELEASE',
   RESERVATION_CONSUME: 'RESERVATION_CONSUME',
   RETURN_RESTOCK: 'RETURN_RESTOCK',
+  TRANSFER_OUT: 'TRANSFER_OUT',
+  TRANSFER_IN: 'TRANSFER_IN',
 });
 
 const MOVEMENT_TYPE_VALUES = Object.freeze(Object.values(MOVEMENT_TYPES));
@@ -90,24 +101,34 @@ const INVENTORY_LIMITS = Object.freeze({
  * (`$set`, `_id`, `performedBy`, `role`, ...). Prevents mass-assignment,
  * operator injection, and audit-tampering. The actor (`performedBy`) is ALWAYS
  * derived from `req.user`, never accepted from the request body.
+ *
+ * The subject of every stock command is expressed as `productId` + optional
+ * `productVariantId`:
+ *   - `productId` only            → Simple Product subject (variantId: null)
+ *   - `productId` + `productVariantId` → ProductVariant subject
+ *   - `productVariantId` only     → legacy variant subject (service resolves
+ *                                   the owning productId from the variant)
  */
 const INVENTORY_INPUT_FIELDS = Object.freeze({
   INITIALIZE: Object.freeze([
+    'productId',
     'productVariantId',
+    'outletId',
     'onlineQuantity',
     'offlineQuantity',
     'lowStockThreshold',
   ]),
-  STOCK_IN: Object.freeze(['productVariantId', 'location', 'quantity', 'reason']),
-  STOCK_OUT: Object.freeze(['productVariantId', 'location', 'quantity', 'reason']),
+  STOCK_IN: Object.freeze(['productId', 'productVariantId', 'location', 'quantity', 'reason']),
+  STOCK_OUT: Object.freeze(['productId', 'productVariantId', 'location', 'quantity', 'reason']),
   TRANSFER: Object.freeze([
+    'productId',
     'productVariantId',
     'fromLocation',
     'toLocation',
     'quantity',
     'reason',
   ]),
-  ADJUST: Object.freeze(['productVariantId', 'location', 'quantity', 'reason']),
+  ADJUST: Object.freeze(['productId', 'productVariantId', 'location', 'quantity', 'reason']),
   RESERVE: Object.freeze([
     'productVariantId',
     'quantity',

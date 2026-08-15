@@ -12,8 +12,7 @@ const { createVariantRepository } = require('../products/variants/productVariant
 const ProductVariant = require('../products/variants/productVariant.model');
 const { createInventoryRepository } = require('../inventory/inventory.repository');
 const Inventory = require('../inventory/inventory.model');
-const authenticate = require('../../middlewares/authenticate');
-const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
+const resolveStorefrontCustomer = require('../../middlewares/resolveStorefrontCustomer');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
 const { defaultUserService } = require('../users/user.routes');
 
@@ -42,6 +41,9 @@ const defaultCartService = new CartService({
  * prices, discounts, or fees (validator rejects them). The cart itself stores
  * only variant references + quantities.
  *
+ * The customer gate accepts a verified Bearer token OR a guest identity
+ * (`X-Guest-Id`), so guests keep a working backend cart without an account.
+ *
  * `cartService`, `userService`, and `verifier` are injectable for tests;
  * production uses the defaults.
  */
@@ -54,8 +56,7 @@ function createCartRouter({
   const controller = createCartController({ cartService });
 
   const customer = [
-    authenticate(verifier),
-    resolveCurrentUser({ userService }),
+    resolveStorefrontCustomer({ verifier, userService }),
     authorizeRoles(ROLES.CUSTOMER),
   ];
 

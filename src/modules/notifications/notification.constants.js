@@ -3,11 +3,19 @@
 /**
  * Notification constants (Phase 11, ADR-0019).
  *
- * A Notification is the audit record of ONE best-effort customer-facing
- * message (today: transactional email). It is created by the business services
- * at real domain events (order placed/confirmed/cancelled, payment
- * submitted/verified/rejected, shipment dispatched, order delivered, return
+ * A Notification is the audit record of ONE best-effort message. It is created
+ * by the business services at real domain events (order
+ * placed/confirmed/cancelled, payment submitted/verified/rejected, shipment
+ * dispatched, order delivered, return
  * requested/approved/rejected/completed/cancelled, refund processed/voided).
+ *
+ * Two channels share the SAME document and SAME delivery is best-effort:
+ *   - EMAIL   — customer-facing transactional email (rendered + sent). Also
+ *               used by the admin NEW ORDER email (ADMIN_ORDER_PLACED_EMAIL),
+ *               which is sent to the configured ADMIN_EMAIL address.
+ *   - ADMIN   — admin dashboard event (new order / new review). No email is
+ *               sent; the record is persisted as SENT ("available in the admin
+ *               notification list") the moment it is created.
  *
  * Notifications NEVER change the outcome of the business operation that
  * triggered them: delivery is best-effort, failures are recorded on the
@@ -37,11 +45,12 @@ const NOTIFICATION_STATUSES = Object.freeze({
 const NOTIFICATION_STATUS_VALUES = Object.freeze(Object.values(NOTIFICATION_STATUSES));
 
 /**
- * Delivery channels. Only 'EMAIL' exists in Phase 11; the enum exists so
- * future channels (SMS, push) extend the machine without touching callers.
+ * Delivery channels. 'EMAIL' is the customer-facing transactional email
+ * channel; 'ADMIN' is the admin dashboard channel (see the header comment).
  */
 const NOTIFICATION_CHANNELS = Object.freeze({
   EMAIL: 'EMAIL',
+  ADMIN: 'ADMIN',
 });
 
 const NOTIFICATION_EVENT_TYPES = Object.freeze({
@@ -67,6 +76,12 @@ const NOTIFICATION_EVENT_TYPES = Object.freeze({
   // Refund lifecycle (Phase 10, ADR-0018).
   REFUND_PROCESSED: 'REFUND_PROCESSED',
   REFUND_VOIDED: 'REFUND_VOIDED',
+  // Admin dashboard events (ADMIN channel — no email).
+  ADMIN_ORDER_PLACED: 'ADMIN_ORDER_PLACED',
+  ADMIN_REVIEW_SUBMITTED: 'ADMIN_REVIEW_SUBMITTED',
+  // Admin NEW ORDER email (EMAIL channel): a separate HTML email to the
+  // configured admin address for every successfully placed order.
+  ADMIN_ORDER_PLACED_EMAIL: 'ADMIN_ORDER_PLACED_EMAIL',
 });
 
 const NOTIFICATION_EVENT_TYPE_VALUES = Object.freeze(Object.values(NOTIFICATION_EVENT_TYPES));
@@ -77,6 +92,7 @@ const NOTIFICATION_EVENT_CATEGORIES = Object.freeze({
   COURIER: 'courier',
   RETURN: 'return',
   REFUND: 'refund',
+  ADMIN: 'admin',
 });
 
 const NOTIFICATION_LIMITS = Object.freeze({
@@ -88,6 +104,9 @@ const NOTIFICATION_MESSAGES = Object.freeze({
   NOTIFICATION_NOT_FOUND: 'Notification not found',
   INVALID_NOTIFICATION: 'Invalid notification data',
   UNKNOWN_EVENT_TYPE: 'Unknown notification event type',
+  NOTIFICATIONS_FETCHED: 'Notifications retrieved successfully',
+  NOTIFICATION_FETCHED: 'Notification retrieved successfully',
+  INVALID_STATUS: 'status must be one of: QUEUED, SENT, FAILED, SKIPPED',
 });
 
 module.exports = {

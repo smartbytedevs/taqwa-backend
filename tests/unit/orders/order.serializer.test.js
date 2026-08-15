@@ -125,3 +125,18 @@ test('missing optional fields serialize defensively', () => {
   assert.equal(minimal.totals.grandTotalMinorUnits, undefined);
   assert.equal(minimal.createdAt, null);
 });
+
+test('delivery email serializes when present and defaults to null otherwise', () => {
+  const base = orderDoc();
+  const withEmail = serializeCustomerOrder({
+    ...base,
+    delivery: {
+      ...base.delivery,
+      address: { ...base.delivery.address, email: 'guest@example.com' },
+    },
+  });
+  assert.equal(withEmail.delivery.address.email, 'guest@example.com');
+
+  const without = serializeCustomerOrder(orderDoc());
+  assert.equal(without.delivery.address.email, null);
+});

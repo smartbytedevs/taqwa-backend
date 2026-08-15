@@ -14,22 +14,29 @@ const { createCloudinaryClient } = require('./cloudinary.client');
  * from the centralized config and are NEVER serialized or logged; the media
  * object it returns holds only safe provider references.
  *
- * Upload failure surfaces as `PAYMENT_PROOF_UPLOAD_FAILED` (502 for upstream
- * errors, 500 when the adapter is not configured). Cleanup (`deleteFile`) is
+ * Upload failure surfaces as a 502 (upstream errors) / 500 (not configured)
+ * ApiError. The default is the payment-proof error (Phase 08); callers serving
+ * other asset kinds (e.g. catalog images) pass their own `uploadMessage` and
+ * `uploadErrorCode` via the factory options. Cleanup (`deleteFile`) is
  * best-effort and never throws — it logs only the safe `publicId`.
  */
 
-const FOLDER = 'payments';
+const DEFAULT_FOLDER = 'payments';
 
-function uploadFailed() {
-  return new ApiError(502, PAYMENT_MESSAGES.PROOF_UPLOAD_FAILED, ERROR_CODES.PAYMENT_PROOF_UPLOAD_FAILED);
-}
+function createCloudinaryMediaService({
+  client,
+  folder = DEFAULT_FOLDER,
+  uploadMessage = PAYMENT_MESSAGES.PROOF_UPLOAD_FAILED,
+  uploadErrorCode = ERROR_CODES.PAYMENT_PROOF_UPLOAD_FAILED,
+} = {}) {
+  function uploadFailed() {
+    return new ApiError(502, uploadMessage, uploadErrorCode);
+  }
 
-function notConfigured() {
-  return new ApiError(500, PAYMENT_MESSAGES.PROOF_UPLOAD_FAILED, ERROR_CODES.PAYMENT_PROOF_UPLOAD_FAILED);
-}
+  function notConfigured() {
+    return new ApiError(500, uploadMessage, uploadErrorCode);
+  }
 
-function createCloudinaryMediaService({ client } = {}) {
   const isConfigured = Boolean(config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret);
 
   const effectiveClient =
@@ -45,7 +52,7 @@ function createCloudinaryMediaService({ client } = {}) {
   return {
     isConfigured,
 
-    async uploadFile({ buffer, mimeType, originalName }) {
+    async uploadFile({ buffer, mimeType, originalName, folder: folderOverride } = {}) {
       if (!effectiveClient) {
         throw notConfigured();
       }
@@ -53,7 +60,7 @@ function createCloudinaryMediaService({ client } = {}) {
         const publicId = crypto.randomUUID();
         const result = await effectiveClient.uploadImage({
           buffer,
-          folder: FOLDER,
+          folder: folderOverride || folder,
           publicId,
         });
         return {

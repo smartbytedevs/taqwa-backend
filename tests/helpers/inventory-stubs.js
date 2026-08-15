@@ -47,6 +47,13 @@ function matches(doc, filter = {}) {
     if (typeof expected === 'object' && expected !== null && expected.$gte !== undefined) {
       return actual >= expected.$gte;
     }
+    if (
+      typeof expected === 'object' &&
+      expected !== null &&
+      Array.isArray(expected.$in)
+    ) {
+      return expected.$in.some((value) => String(value) === String(actual));
+    }
     return actual === expected;
   });
 }
@@ -67,6 +74,40 @@ function createMemoryVariantRepository(variants = []) {
   return {
     findById: async (id) =>
       variants.find((v) => String(v._id) === String(id)) || null,
+    findMany: async (filter = {}, options = {}) => {
+      let result = variants.filter((d) => matches(d, filter));
+      result = applySort(result, options.sort);
+      if (options.skip) result = result.slice(options.skip);
+      if (options.limit) result = result.slice(0, options.limit);
+      return result;
+    },
+  };
+}
+
+function createMemoryProductRepository(products = []) {
+  const docs = [...products];
+  let nextId = 1;
+  return {
+    findById: async (id) => docs.find((d) => String(d._id) === String(id)) || null,
+    findMany: async (filter = {}, options = {}) => {
+      let result = docs.filter((d) => matches(d, filter));
+      result = applySort(result, options.sort);
+      if (options.skip) result = result.slice(options.skip);
+      if (options.limit) result = result.slice(0, options.limit);
+      return result;
+    },
+    count: async (filter = {}) => docs.filter((d) => matches(d, filter)).length,
+    create: async (data) => {
+      const created = {
+        _id: hexId(nextId++),
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      };
+      docs.push(created);
+      return created;
+    },
   };
 }
 
@@ -77,9 +118,37 @@ function createMemoryInventoryRepository(initial = []) {
   const find = (productVariantId) =>
     docs.find((d) => String(d.productVariantId) === String(productVariantId));
 
+  const findProduct = (productId) =>
+    docs.find(
+      (d) => String(d.productId) === String(productId) && d.productVariantId == null
+    );
+
+  const findVariantOutlet = (productVariantId, outletId) =>
+    docs.find(
+      (d) =>
+        String(d.productVariantId) === String(productVariantId) &&
+        String(d.outletId) === String(outletId)
+    );
+
   const touch = (doc) => {
     doc.updatedAt = new Date();
     return doc;
+  };
+
+  const seed = (data) => {
+    const created = {
+      _id: hexId(nextId++),
+      productVariantId: data.productVariantId,
+      outletId: data.outletId,
+      onlineQuantity: data.onlineQuantity,
+      offlineQuantity: 0,
+      reservedQuantity: 0,
+      lowStockThreshold: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    docs.push(created);
+    return created;
   };
 
   return {
@@ -109,9 +178,34 @@ function createMemoryInventoryRepository(initial = []) {
       return created;
     },
     findByProductVariantId: async (productVariantId) => find(productVariantId) || null,
+    findByProductId: async (productId) => findProduct(productId) || null,
+    findByVariantAndOutlet: async (productVariantId, outletId) =>
+      findVariantOutlet(productVariantId, outletId) || null,
+    findByProductAndOutlet: async (productId, outletId) =>
+      docs.find(
+        (d) =>
+          String(d.productId) === String(productId) &&
+          d.productVariantId == null &&
+          String(d.outletId) === String(outletId)
+      ) || null,
+    findBySubject: async (subject) =>
+      docs.find(
+        (d) =>
+          String(d.productId) === String(subject.productId) &&
+          String(d.productVariantId) === String(subject.productVariantId || null) &&
+          String(d.outletId) === String(subject.outletId || null)
+      ) || null,
+    findManyByOutlet: async (outletId) =>
+      docs.filter((d) => String(d.outletId) === String(outletId)),
     findLowStock: async () => docs.filter((d) => availableOnline(d) <= d.lowStockThreshold),
     addToLocation: async (productVariantId, location, quantity) => {
       const doc = find(productVariantId);
+      if (!doc) return null;
+      doc[locationField(location)] += quantity;
+      return touch(doc);
+    },
+    addToProductLocation: async (productId, location, quantity) => {
+      const doc = findProduct(productId);
       if (!doc) return null;
       doc[locationField(location)] += quantity;
       return touch(doc);
@@ -127,6 +221,32 @@ function createMemoryInventoryRepository(initial = []) {
       doc[field] -= quantity;
       return touch(doc);
     },
+    removeFromProductLocation: async (productId, location, quantity) => {
+      const doc = findProduct(productId);
+      if (!doc) return null;
+      const field = locationField(location);
+      const ok = field === 'onlineQuantity'
+        ? availableOnline(doc) >= quantity
+        : doc[field] >= quantity;
+      if (!ok) return null;
+      doc[field] -= quantity;
+      return touch(doc);
+    },
+    addToOutletStock: async (productVariantId, outletId, quantity) => {
+      let doc = findVariantOutlet(productVariantId, outletId);
+      if (!doc) {
+        doc = seed({ productVariantId, outletId, onlineQuantity: quantity });
+        return touch(doc);
+      }
+      doc.onlineQuantity += quantity;
+      return touch(doc);
+    },
+    removeFromOutletStock: async (productVariantId, outletId, quantity) => {
+      const doc = findVariantOutlet(productVariantId, outletId);
+      if (!doc || doc.onlineQuantity < quantity) return null;
+      doc.onlineQuantity -= quantity;
+      return touch(doc);
+    },
     transferBetweenLocations: async (productVariantId, fromLocation, toLocation, quantity) => {
       const doc = find(productVariantId);
       if (!doc) return null;
@@ -139,8 +259,33 @@ function createMemoryInventoryRepository(initial = []) {
       doc[locationField(toLocation)] += quantity;
       return touch(doc);
     },
+    transferBetweenProductLocations: async (productId, fromLocation, toLocation, quantity) => {
+      const doc = findProduct(productId);
+      if (!doc) return null;
+      const fromField = locationField(fromLocation);
+      const ok = fromField === 'onlineQuantity'
+        ? availableOnline(doc) >= quantity
+        : doc[fromField] >= quantity;
+      if (!ok) return null;
+      doc[fromField] -= quantity;
+      doc[locationField(toLocation)] += quantity;
+      return touch(doc);
+    },
     adjustLocation: async (productVariantId, location, delta) => {
       const doc = find(productVariantId);
+      if (!doc) return null;
+      const field = locationField(location);
+      if (delta < 0) {
+        const ok = field === 'onlineQuantity'
+          ? availableOnline(doc) >= -delta
+          : doc[field] >= -delta;
+        if (!ok) return null;
+      }
+      doc[field] += delta;
+      return touch(doc);
+    },
+    adjustProductLocation: async (productId, location, delta) => {
+      const doc = findProduct(productId);
       if (!doc) return null;
       const field = locationField(location);
       if (delta < 0) {
@@ -273,6 +418,7 @@ function noopTransaction(work) {
 module.exports = {
   availableOnline,
   createMemoryVariantRepository,
+  createMemoryProductRepository,
   createMemoryInventoryRepository,
   createMemoryMovementRepository,
   createMemoryReservationRepository,

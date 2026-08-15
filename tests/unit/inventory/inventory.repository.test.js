@@ -20,6 +20,8 @@ const {
 
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 
+const CENTRAL_POOL_FILTER = { outletId: null };
+
 function mockModel() {
   const calls = [];
   const model = {
@@ -53,7 +55,7 @@ test('addToLocation maps ONLINE/OFFLINE to onlineQuantity/offlineQuantity', asyn
   await repo.addToLocation(VARIANT_ID, 'OFFLINE', 3);
   assert.deepEqual(model.calls[0].update, { $inc: { onlineQuantity: 5 } });
   assert.deepEqual(model.calls[1].update, { $inc: { offlineQuantity: 3 } });
-  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID });
+  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER });
 });
 
 test('removeFromLocation ONLINE carries the $expr availability guard, OFFLINE a physical guard', async () => {
@@ -61,9 +63,9 @@ test('removeFromLocation ONLINE carries the $expr availability guard, OFFLINE a 
   const repo = createInventoryRepository(model);
   await repo.removeFromLocation(VARIANT_ID, 'ONLINE', 2);
   await repo.removeFromLocation(VARIANT_ID, 'OFFLINE', 2);
-  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...availableOnlineExpr(2) });
+  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, ...availableOnlineExpr(2) });
   assert.deepEqual(model.calls[0].update, { $inc: { onlineQuantity: -2 } });
-  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, offlineQuantity: { $gte: 2 } });
+  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, offlineQuantity: { $gte: 2 } });
   assert.deepEqual(model.calls[1].update, { $inc: { offlineQuantity: -2 } });
 });
 
@@ -72,7 +74,7 @@ test('transferBetweenLocations maps both fields and guards the source', async ()
   const repo = createInventoryRepository(model);
   await repo.transferBetweenLocations(VARIANT_ID, 'ONLINE', 'OFFLINE', 4);
   assert.deepEqual(model.calls[0].update, { $inc: { onlineQuantity: -4, offlineQuantity: 4 } });
-  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...availableOnlineExpr(4) });
+  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, ...availableOnlineExpr(4) });
 });
 
 test('adjustLocation maps the signed delta to the right field and guards decreases', async () => {
@@ -81,9 +83,9 @@ test('adjustLocation maps the signed delta to the right field and guards decreas
   await repo.adjustLocation(VARIANT_ID, 'ONLINE', 5);
   await repo.adjustLocation(VARIANT_ID, 'OFFLINE', -2);
   assert.deepEqual(model.calls[0].update, { $inc: { onlineQuantity: 5 } });
-  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID }, 'increase is unconditional');
+  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER }, 'increase is unconditional');
   assert.deepEqual(model.calls[1].update, { $inc: { offlineQuantity: -2 } });
-  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, offlineQuantity: { $gte: 2 } });
+  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, offlineQuantity: { $gte: 2 } });
 });
 
 test('reservation mutations are atomic conditional updates on reservedQuantity', async () => {
@@ -93,13 +95,13 @@ test('reservation mutations are atomic conditional updates on reservedQuantity',
   await repo.releaseReserved(VARIANT_ID, 2);
   await repo.consumeReserved(VARIANT_ID, 1);
 
-  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...availableOnlineExpr(3) });
+  assert.deepEqual(model.calls[0].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, ...availableOnlineExpr(3) });
   assert.deepEqual(model.calls[0].update, { $inc: { reservedQuantity: 3 } });
 
-  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, reservedQuantity: { $gte: 2 } });
+  assert.deepEqual(model.calls[1].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, reservedQuantity: { $gte: 2 } });
   assert.deepEqual(model.calls[1].update, { $inc: { reservedQuantity: -2 } });
 
-  assert.deepEqual(model.calls[2].filter, { productVariantId: VARIANT_ID, reservedQuantity: { $gte: 1 } });
+  assert.deepEqual(model.calls[2].filter, { productVariantId: VARIANT_ID, ...CENTRAL_POOL_FILTER, reservedQuantity: { $gte: 1 } });
   assert.deepEqual(model.calls[2].update, { $inc: { reservedQuantity: -1, onlineQuantity: -1 } });
 });
 
@@ -116,12 +118,30 @@ test('every mutation passes the session option through to MongoDB', async () => 
   }
 });
 
-test('findLowStock computes availability with $expr, never stores a derived field', async () => {
+test('findBySubject matches the FULL subject — productId + productVariantId + outletId', async () => {
+  const model = mockModel();
+  const repo = createInventoryRepository(model);
+  await repo.findBySubject({ productId: 'prod-a', productVariantId: VARIANT_ID, outletId: null });
+  await repo.findBySubject({ productId: 'prod-b', productVariantId: null, outletId: 'outlet-1' });
+  assert.deepEqual(model.calls[0].filter, {
+    productId: 'prod-a',
+    productVariantId: VARIANT_ID,
+    outletId: null,
+  }, 'variant subject matches productId + productVariantId + outletId');
+  assert.deepEqual(model.calls[1].filter, {
+    productId: 'prod-b',
+    productVariantId: null,
+    outletId: 'outlet-1',
+  }, 'simple-product subject matches productId + productVariantId null + outletId');
+});
+
+test('findLowStock computes availability with $expr, scoped to the central pool', async () => {
   const model = mockModel();
   const repo = createInventoryRepository(model);
   await repo.findLowStock({ sort: { createdAt: -1 } });
   assert.equal(model.calls[0].kind, 'find');
   assert.deepEqual(model.calls[0].filter, {
+    outletId: null,
     $expr: {
       $lte: [{ $subtract: ['$onlineQuantity', '$reservedQuantity'] }, '$lowStockThreshold'],
     },

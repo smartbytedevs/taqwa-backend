@@ -20,6 +20,8 @@ const {
   serializePublicProduct,
   serializeAdminProduct,
   serializeProductCard,
+  serializeVariantAvailability,
+  serializeProductAvailability,
 } = require('./product.serializer');
 
 /**
@@ -53,6 +55,7 @@ class ProductService {
     variantService,
     variantRepository,
     categoryRepository,
+    inventoryRepository,
     runTransaction = withTransaction,
   }) {
     if (!repository || typeof repository.create !== 'function') {
@@ -74,6 +77,8 @@ class ProductService {
     this.variantService = variantService;
     this.variantRepository = variantRepository;
     this.categoryRepository = categoryRepository;
+    // Optional: required only for the PUBLIC availability endpoint.
+    this.inventoryRepository = inventoryRepository || null;
     this.runTransaction = runTransaction;
   }
 
@@ -327,24 +332,105 @@ class ProductService {
   }
 
   /**
+   * PUBLIC storefront availability for a product's ACTIVE variants (the
+   * `/products/:id/availability` endpoint). No authentication is required.
+   *
+   * Only works for an ACTIVE product (inactive → 404, matching the existing
+   * product detail behavior). For each ACTIVE variant it exposes exactly what
+   * the storefront needs — `availableQuantity` (availableOnlineQuantity =
+   * online - reserved, the backend's source of truth) and `isOutOfStock`.
+   *
+   * A variant WITHOUT an inventory record is treated as out-of-stock; the
+   * storefront can never create inventory. Admin-only data (offline stock,
+   * movements, reservations, costs, performedBy, internal ids) is never
+   * serialized.
+   */
+
+  // ------------------ past one ---------------------
+
+  // async getProductAvailability(id) {
+  //   this.assertValidObjectId(id);
+  //   if (
+  //     !this.inventoryRepository ||
+  //     typeof this.inventoryRepository.findByProductVariantId !== 'function'
+  //   ) {
+  //     throw new Error('ProductService requires an inventoryRepository to read availability');
+  //   }
+  //   const doc = await this.repository.findById(id);
+  //   if (!doc || !doc.isActive) {
+  //     throw this.notFound();
+  //   }
+  //   const activeVariants = await this.variantService.listVariantsForProduct(String(doc._id), {
+  //     includeInactive: false,
+  //   });
+  //   const availability = [];
+  //   for (const variant of activeVariants) {
+  //     const inventory = await this.inventoryRepository.findByProductVariantId(String(variant._id));
+  //     availability.push(serializeVariantAvailability(String(variant._id), inventory));
+  //   }
+  //   return availability;
+  // }
+
+  /**
+   * PUBLIC storefront availability endpoint (/products/:id/availability).
+   *
+   * If the product has active variants, computes stock per variant.
+   * If the product HAS NO variants (Simple Product), computes stock for the base product.
+   */
+  async getProductAvailability(id) {
+    this.assertValidObjectId(id);
+    if (
+      !this.inventoryRepository ||
+      (typeof this.inventoryRepository.findByProductVariantId !== 'function' &&
+        typeof this.inventoryRepository.findByProductId !== 'function')
+    ) {
+      throw new Error('ProductService requires an inventoryRepository to read availability');
+    }
+
+    const doc = await this.repository.findById(id);
+    if (!doc || !doc.isActive) {
+      throw this.notFound();
+    }
+
+    const activeVariants = await this.variantService.listVariantsForProduct(String(doc._id), {
+      includeInactive: false,
+    });
+
+    // 1. Variant Product Path
+    if (activeVariants.length > 0) {
+      const availability = [];
+      for (const variant of activeVariants) {
+        const inventory = await this.inventoryRepository.findByProductVariantId(String(variant._id));
+        availability.push(serializeVariantAvailability(String(variant._id), inventory));
+      }
+      return { product: null, variants: availability };
+    }
+
+    // 2. Simple Product Path (No variants)
+    const productInventory = await this.inventoryRepository.findByProductId(String(doc._id));
+    return {
+      product: serializeProductAvailability(String(doc._id), productInventory),
+      variants: [],
+    };
+  }
+
+  /**
    * Creates a product and its INITIAL variants ATOMICALLY (POST, STAFF+ADMIN).
    *
-   * - Validates the product payload + every variant payload up front.
-   * - Requires an ACTIVE category and at least one variant.
-   * - Enforces measurement-guide ↔ variant-size consistency before writing.
+   * - Validates the product payload + every provided variant payload up front.
+   * - Requires an ACTIVE category. Variants are OPTIONAL — a product can be
+   *   created without any variants (`variants: []` or omitted).
    * - Resolves the slug (explicit or derived from name with `-2` suffix).
-   * - Writes product + variants inside ONE MongoDB transaction; any failure
-   *   aborts the whole batch (no orphan products or half-created variants).
+   * - Writes the product (+ variants when present) inside ONE MongoDB
+   *   transaction; any failure aborts the whole batch (no orphan products or
+   *   half-created variants).
    *
    * Purchase price is ACCEPTED on create (staff enter cost data) but the
    * response only ever includes it for ADMIN callers.
    */
   async createProduct(raw, { role = null } = {}) {
     const { value, variants } = validateProductInput(raw);
-    if (!variants || variants.length === 0) {
-      throw this.invalid(PRODUCT_MESSAGES.VARIANTS_REQUIRED);
-    }
-    const normalizedVariants = variants.map((variant) =>
+    const normalizedVariants = (variants || []).map((variant) =>
       this.variantService.validateVariantInput(variant)
     );
 
@@ -573,7 +659,7 @@ class ProductService {
         replacement.push({ kind: 'update', id: variantId, norm });
       } else {
         const norm = this.variantService.validateVariantInput(entry);
-        if (await this.variantService.existsBySku(norm.sku)) {
+        if (norm.sku !== undefined && (await this.variantService.existsBySku(norm.sku))) {
           throw new ApiError(
             400,
             PRODUCT_MESSAGES.VARIANT_SKU_ALREADY_EXISTS,

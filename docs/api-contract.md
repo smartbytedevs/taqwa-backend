@@ -23,6 +23,11 @@ Status: **Conventions established (Phase 00); auth conventions implemented (Phas
 - The backend is a **resource server**: it does not log users in. Clients
   authenticate with a JWT issued by the frontend's Better Auth, sent as:
   `Authorization: Bearer <token>`.
+- **Customer authentication is optional** (CHUNK 14A). Storefront reads are
+  public (no token): catalog (products/categories), product reviews
+  (APPROVED-only), and payment methods. Authenticated customers additionally
+  get their own resources (cart, orders, `/me`); guest **checkout is not
+  supported** — `POST /api/v1/orders/checkout` still requires a CUSTOMER token.
 - Every protected route composes `authenticate` → `resolveCurrentUser` →
   `authorizeRoles(...)` (see `docs/architecture.md` §4). Two identities are
   used per request:
@@ -154,6 +159,10 @@ codes ahead of need.
 | `REFUND_INVALID_STATE` | The requested transition is not allowed from the refund's current status (e.g. processing a `VOIDED` refund, or a lost race). |
 | `REFUND_RETURN_NOT_COMPLETED` | A refund may only be processed once its linked return is `COMPLETED`. |
 | `REFUND_NUMBER_GENERATION_FAILED` | Refund-number generation collided beyond the bounded retry limit. |
+| `REVIEW_NOT_FOUND` | Review not found. |
+| `INVALID_REVIEW` | Review payload/id validation failed (malformed id, unknown/operator/identity fields, invalid rating/comment, non-object body). |
+| `REVIEW_INVALID_STATE` | The requested moderation transition is not allowed from the review's current status (e.g. approving a `REJECTED` review, or a lost race). |
+| `INVALID_REVIEW_STATUS` | Admin review list filter `status` is not a valid review status. |
 
 ## 6. Implemented Endpoints
 
@@ -397,8 +406,9 @@ Public (no auth). `:slug` is normalized through the single `slugify`
 Auth: `Authorization: Bearer <token>`. Chain: `authenticate →
 resolveCurrentUser → authorizeRoles(ADMIN, STAFF) → createProduct`.
 
-The product and its initial variants commit **atomically** in one MongoDB
-transaction. At least one variant is required. Unknown/immutable/operator keys
+The product and its initial variants (when provided) commit **atomically** in one
+MongoDB transaction. Variants are **optional** — `variants: []` or an omitted
+`variants` creates a product with no variants. Unknown/immutable/operator keys
 (`$set`, `_id`, `createdAt`, `role`, `stock`, ...) → `400 INVALID_PRODUCT`.
 
 Body fields:
@@ -408,14 +418,14 @@ Body fields:
 | `name` | `String` | Required, trimmed, max 150 chars. |
 | `categoryId` | `ObjectId` | Required. Must reference an **ACTIVE** category → else `400 INVALID_CATEGORY`. |
 | `sellingPrice` | `Number` | Required, integer 1 – 100,000,000 (paisa). |
-| `variants` | `Array` | **Required**, at least one. Each: `{ sku, attributes?, sellingPriceOverride?, purchasePriceOverride? }`. `sku` trimmed+uppercased, globally unique → else `400 VARIANT_SKU_ALREADY_EXISTS`; duplicate attribute sets → `400 VARIANT_DUPLICATE_ATTRIBUTES`. |
+| `variants` | `Array` | Optional; may be omitted or `[]` (product without variants). Each entry: `{ sku, attributes?, sellingPriceOverride?, purchasePriceOverride? }`. `sku` trimmed+uppercased, globally unique → else `400 VARIANT_SKU_ALREADY_EXISTS`; duplicate attribute sets → `400 VARIANT_DUPLICATE_ATTRIBUTES`. |
 | `slug` | `String` | Optional; normalized via `slugify`. Collision → `400 PRODUCT_SLUG_ALREADY_EXISTS`. Omit to derive from `name` (`premium-abaya`, `premium-abaya-2`, ...). |
 | `description` | `String` | Optional, max 5000 chars. |
 | `images` | `Array` | Optional, max 10 `{ url, altText }`; http(s) URLs only (no upload). |
 | `purchasePrice` | `Number` | Optional (paisa). Stored; serialized in **ADMIN** responses only. |
 | `discount` | `Object` | Optional `{ type: 'percentage'\|'fixed', value }`; percentage 1–99, fixed cannot exceed selling price. |
 | `featured` / `newArrival` / `bestDeal` | `Boolean` | Optional, default `false`. |
-| `measurementGuide` | `Object` | Optional `{ unit, fields[], sizes[] }`. Every `sizes[].size` must match a variant `attributes.size`; every row must supply every declared field → else `400 INVALID_MEASUREMENT_GUIDE`. |
+| `measurementGuide` | `Object` | Optional image-only guide `{ imageUrl }` — an http(s) URL uploaded through the media system. Omit or `null` for no guide; an empty object also means no guide → else `400 INVALID_MEASUREMENT_GUIDE`. Legacy structured `{ unit, fields[], sizes[] }` payloads are **rejected** on write. |
 
 Response `201` — the full product. `purchasePrice` appears **only** when the
 caller is `ADMIN` (role from the stored application user, never the JWT).
@@ -425,7 +435,7 @@ Errors: `401`; `403` (`CUSTOMER` denied; JWT `role` claim spoofing never
 elevates); `400` `INVALID_CATEGORY` (inactive/unknown category),
 `PRODUCT_SLUG_ALREADY_EXISTS`, `INVALID_MEASUREMENT_GUIDE`,
 `VARIANT_SKU_ALREADY_EXISTS`, `VARIANT_DUPLICATE_ATTRIBUTES`,
-`INVALID_PRODUCT` (incl. no variants).
+`INVALID_PRODUCT`.
 
 #### `PATCH /api/v1/products/:id` — update product + replace variants (ADMIN only)
 
@@ -447,8 +457,8 @@ variant set, applied atomically in one transaction:
 Rules: SKU is **immutable** — a change attempt → `400 INVALID_PRODUCT` ("SKU
 cannot be changed after creation"). Referencing an `id` that does not belong to
 the product → `404 VARIANT_NOT_FOUND`. Duplicate SKU / duplicate attribute sets
-→ `400` as in `POST`. A `measurementGuide` change is re-checked against the
-resulting variant sizes → `400 INVALID_MEASUREMENT_GUIDE`.
+→ `400` as in `POST`. A `measurementGuide` change follows the same image-only
+rules as `POST` → `400 INVALID_MEASUREMENT_GUIDE`.
 
 Response `200` — the updated full product. `purchasePrice`/`purchasePriceOverride`
 in the ADMIN-only (the route is ADMIN-only by default, and the serializer
@@ -467,16 +477,21 @@ spoofing never elevates. There is **no generic inventory PATCH and no DELETE**
 movements. Every mutation runs in one MongoDB transaction and appends an
 **immutable** `InventoryMovement`; the acting user (`performedBy`) always comes
 from `req.user.id`, never from the body (body `performedBy`/`role`/`_id`/`$set`
-are rejected). Inventory references `ProductVariant._id` and never duplicates
-catalog data.
+are rejected). The inventory SUBJECT is either a **Simple Product** (`productId`
+with `productVariantId: null`) or a **ProductVariant** (`productId` +
+`productVariantId`); legacy clients may send `productVariantId` alone and the
+service resolves the owning product. Every subject is backed by the ACTIVE
+catalog — inventory never duplicates catalog data.
 
 Money-style integers apply to quantities: non-negative integers, max
 `1,000,000,000`. Derived values (never stored) are returned in every inventory
 response: `availableOnlineQuantity = onlineQuantity - reservedQuantity`,
 `totalPhysicalQuantity = onlineQuantity + offlineQuantity`, `isLowStock`,
-`isOutOfStock`.
+`isOutOfStock`. Every serialized record carries `isInitialized: true`; the list
+endpoint appends synthetic `isInitialized: false` rows for ACTIVE products
+with no record (see `GET /api/v1/inventory`).
 
-#### `POST /api/v1/inventory/initialize` — create inventory for a variant
+#### `POST /api/v1/inventory/initialize` — create inventory for a subject
 
 Auth: `Authorization: Bearer <token>` (ADMIN). Chain: `authenticate →
 resolveCurrentUser → authorizeRoles(ADMIN) → initializeInventory`.
@@ -485,14 +500,17 @@ Body fields:
 
 | Field | Type | Notes |
 | ----- | ---- | ----- |
-| `productVariantId` | `ObjectId` | **Required.** Must reference an **ACTIVE** variant → else `404 VARIANT_NOT_FOUND` / `400 INVALID_INVENTORY_OPERATION` (inactive). |
+| `productId` | `ObjectId` | **Required unless `productVariantId` is given.** For a Simple Product send `productId` with `productVariantId: null`. |
+| `productVariantId` | `ObjectId` | Optional, defaults `null`. Must reference an **ACTIVE** variant → else `404 VARIANT_NOT_FOUND` / `400 INVALID_INVENTORY_OPERATION` (inactive). |
+| `outletId` | `ObjectId` | Optional. Per-outlet stock; omitted = the central pool (`outletId: null`). |
 | `onlineQuantity` | `Number` | Optional non-negative integer, default `0`. |
 | `offlineQuantity` | `Number` | Optional non-negative integer, default `0`. |
 | `lowStockThreshold` | `Number` | Optional non-negative integer, default `0`. |
 
 The `INITIAL_STOCK` ledger is seeded ONLINE-first then OFFLINE, skipping zero
-quantities. A second initialize for the same variant → `409
-INVENTORY_ALREADY_EXISTS` (use `stock-in` to add).
+quantities. A second initialize for the same subject (same `productId` +
+`productVariantId` + `outletId`) → `409 INVENTORY_ALREADY_EXISTS` (use
+`stock-in` to add).
 
 Response `201` with `data.inventory`. Errors: `401`; `403`; `400`
 `INVALID_INVENTORY_OPERATION` (bad id, inactive variant, operator/unknown
@@ -539,10 +557,18 @@ NEGATIVE_STOCK_FORBIDDEN`. The ledger records `ADJUSTMENT` with
 `quantity = |delta|` and the direction in `fromLocation`/`toLocation`. Response
 `200` with `data.inventory`.
 
-#### `GET /api/v1/inventory` — list all inventory (ADMIN)
+#### `GET /api/v1/inventory` — list all inventory + Not-initialized products (ADMIN)
 
 Paginated (`page` 1-indexed default `1`; `limit` default `20`, max `100`;
-unknown pagination → `400 INVALID_INVENTORY_OPERATION`). Response `200`:
+unknown pagination → `400 INVALID_INVENTORY_OPERATION`). Returns inventory
+records first (newest first), then appends a synthetic "Not initialized" row
+for every ACTIVE product that has no inventory record (no Simple-Product
+record and no record for any of its ACTIVE variants) — so admins can spot and
+initialize catalog products never set up. **Listing never creates records**:
+an uninitialized row has `id: null`, `productVariantId: null`,
+`isInitialized: false`, `productName` set, all quantities `0`, and
+`createdAt`/`updatedAt` `null`. `pagination.total` counts both records and
+synthetic rows. Response `200`:
 
 ```json
 {
@@ -552,7 +578,11 @@ unknown pagination → `400 INVALID_INVENTORY_OPERATION`). Response `200`:
     "inventory": [
       {
         "id": "507f1f77bcf86cd799439030",
+        "productId": "507f1f77bcf86cd799439010",
         "productVariantId": "507f1f77bcf86cd799439011",
+        "outletId": null,
+        "isInitialized": true,
+        "productName": null,
         "onlineQuantity": 20,
         "offlineQuantity": 10,
         "reservedQuantity": 5,
@@ -563,9 +593,27 @@ unknown pagination → `400 INVALID_INVENTORY_OPERATION`). Response `200`:
         "lowStockThreshold": 5,
         "createdAt": "2026-08-08T00:00:00.000Z",
         "updatedAt": "2026-08-08T00:00:00.000Z"
+      },
+      {
+        "id": null,
+        "productId": "507f1f77bcf86cd799439012",
+        "productVariantId": null,
+        "outletId": null,
+        "isInitialized": false,
+        "productName": "Simple Hijab",
+        "onlineQuantity": 0,
+        "offlineQuantity": 0,
+        "reservedQuantity": 0,
+        "availableOnlineQuantity": 0,
+        "totalPhysicalQuantity": 0,
+        "isLowStock": true,
+        "isOutOfStock": true,
+        "lowStockThreshold": 0,
+        "createdAt": null,
+        "updatedAt": null
       }
     ],
-    "pagination": { "page": 1, "limit": 20, "total": 1, "totalPages": 1 }
+    "pagination": { "page": 1, "limit": 20, "total": 2, "totalPages": 1 }
   }
 }
 ```
@@ -1042,8 +1090,9 @@ Errors: `401`; `400` `INVALID_PAYMENT` / `INVALID_PAYMENT_AMOUNT` /
 
 Customers only need a read of the **ACTIVE** methods to build the submit form.
 
-Auth: `Authorization: Bearer <token>`. Chain: `authenticate →
-resolveCurrentUser → paymentMethods*`.
+Auth: **PUBLIC — no token required** (customer authentication is optional;
+`authenticate → resolveCurrentUser` was removed from this read in CHUNK 14A).
+Management writes remain ADMIN-only under `/api/v1/admin/payment-methods`.
 
 #### `GET /api/v1/payment-methods` — list active payment methods
 
@@ -1330,22 +1379,164 @@ return-completion).
 `PENDING → VOIDED` (terminal). Already-`VOIDED` resolves idempotently;
 `PROCESSED` → `409` `REFUND_INVALID_STATE`.
 
+### Reviews (Phase 12)
+
+Mounted from `src/modules/reviews/review.routes.js` +
+`src/modules/reviews/adminReview.routes.js`. Product reviews: customers rate
+and comment on a **product** (not an account), every submission starts
+`PENDING`, and an `ADMIN` approves or rejects it. State machine:
+`PENDING → APPROVED | REJECTED`, both terminal (no moderation reversal — see
+`src/modules/reviews/review.state-machine.js`). There is deliberately **no
+purchase-verification rule**. Only `APPROVED` reviews are ever exposed by the
+public surface; the rating summary (average + per-rating breakdown) is computed
+on read via a per-rating aggregation, never denormalized onto the Product.
+
+Safety invariants:
+
+- The customer identity ALWAYS comes from `req.user.id`; body `customerId`,
+  `status`, `approvedBy`, `performedBy`, and Mongo operators (`$set`, ...) are
+  rejected by the create-body allowlist.
+- Public/customer reads ALWAYS filter `status: APPROVED` in the service —
+  PENDING/REJECTED are never returned, and `customerId` never appears in public
+  or customer responses.
+- Approve/reject are **atomic conditional transitions** guarded on the current
+  status, so concurrent moderation calls cannot double-apply; both outcomes are
+  terminal, and acting on an already-target state is idempotent.
+
+#### `GET /api/v1/products/:productId/reviews` — Public (no auth)
+
+A product's APPROVED reviews (newest first) with a rating summary across ALL
+approved reviews of the product. Query: `page`, `limit` (safe pagination).
+`200` with `data.reviews` (each: `{ id, productId, customerDisplayName,
+rating, comment, createdAt }`) + `data.summary` (`{ averageRating,
+totalReviews, ratingBreakdown }`) + `data.pagination`. The product must exist
+and be ACTIVE; unknown/inactive product → `404` `PRODUCT_NOT_FOUND`.
+
+#### `POST /api/v1/products/:productId/reviews` — CUSTOMER
+
+Submit a review. Body allowlist: `{ rating: 1–5 (required, integer),
+comment: ≤2000 (optional) }`. The review is persisted `PENDING` with the
+authenticated identity; `customerDisplayName` is snapshotted from the
+authenticated user (capped at 100 chars), never from the body. `201` with
+`data.review` (customer shape: `{ id, productId, rating, comment, status,
+createdAt, updatedAt }`). Unknown/inactive product → `404`
+`PRODUCT_NOT_FOUND`; spoofed identity/status/operator fields or invalid
+rating/comment → `400` `INVALID_REVIEW`.
+
+#### `GET /api/v1/admin/reviews` — ADMIN
+
+List reviews (moderation queue). Query (OPT-IN filters): `status`
+(`PENDING|APPROVED|REJECTED`), `productId`, `page`, `limit`. `200` with
+`data.reviews` (admin shape: adds `customerId`, `approvedBy`/`approvedAt`,
+`rejectedBy`/`rejectedAt`, `statusHistory`) + `data.pagination`. Invalid
+`status` → `400` `INVALID_REVIEW_STATUS`.
+
+#### `GET /api/v1/admin/reviews/:id` — ADMIN
+
+Admin view of one review. `404` `REVIEW_NOT_FOUND`.
+
+#### `POST /api/v1/admin/reviews/:id/approve` — ADMIN
+
+`PENDING → APPROVED` (terminal). Body allowlist: `{ note: ≤500 (optional) }`.
+Already-`APPROVED` resolves idempotently; `REJECTED` → `409`
+`REVIEW_INVALID_STATE`. The acting id is always `req.user.id`.
+
+#### `POST /api/v1/admin/reviews/:id/reject` — ADMIN
+
+`PENDING → REJECTED` (terminal). Body allowlist: `{ note: ≤500 (optional) }`.
+Already-`REJECTED` resolves idempotently; `APPROVED` → `409`
+`REVIEW_INVALID_STATE`.
+
+### Admin Customers (Phase 15)
+
+Mounted from `src/modules/users/adminCustomer.routes.js`. ADMIN-only read
+surface (list + detail) over the existing application `User` collection. There
+are **no customer mutation endpoints** in this phase — no status changes, no
+edits, no creation. The surface reads the same `User` records the auth flow
+provisions (`CUSTOMER/ACTIVE`) plus any manually provisioned `STAFF`/`ADMIN`
+accounts.
+
+Safety invariants:
+
+- ADMIN-only (`authenticate → resolveCurrentUser → authorizeRoles(ADMIN)`);
+  anonymous → `401`, `CUSTOMER`/`STAFF` → `403` `FORBIDDEN`. The role is the
+  stored application role — a JWT `role` claim can never elevate.
+- The admin serializer (`user.serializer.js`) deliberately omits
+  `authProviderId` (the immutable link to the Better Auth identity), so
+  authentication identifiers never leave the backend.
+- Query filters are validated against the real `ROLES`/`ACCOUNT_STATUSES`
+  enums — an invented role/status value is rejected, never silently ignored.
+- Pagination follows the standard `{ page, limit (default 20, cap 100) }`
+  convention; list responses use the `{ page, limit, total, totalPages }`
+  shape.
+
+#### `GET /api/v1/admin/customers` — ADMIN
+
+List application users (newest first). Query (OPT-IN filters): `role`
+(`ADMIN|STAFF|CUSTOMER`), `status` (`ACTIVE|SUSPENDED|DISABLED`), `page`,
+`limit`. `200` with `data.customers` (each: `{ id, email, displayName, phone,
+role, status, createdAt, updatedAt }`) + `data.pagination`. Unknown `role` →
+`400` `INVALID_USER_ROLE`; unknown `status` → `400` `INVALID_USER_STATUS`.
+
+#### `GET /api/v1/admin/customers/:id` — ADMIN
+
+Admin view of one application user (same safe shape as the list). Malformed id
+→ `400` `INVALID_USER`; unknown id → `404` `USER_NOT_FOUND`.
+
+### Admin Notifications (Phase 15)
+
+Mounted from `src/modules/notifications/adminNotification.routes.js`. ADMIN-only
+**read** surface over the internal notification audit trail (Phase 11,
+ADR-0019). It adds HTTP reads to a module that was previously internal-only;
+it does NOT change the notification architecture. Delivery is still triggered
+internally by business services (`maybeNotify` after a committed operation);
+the `Notification` document still has no read/unread state, so **no
+mark-as-read / inbox endpoints exist and none are invented**.
+
+Safety invariants:
+
+- ADMIN-only (`authenticate → resolveCurrentUser → authorizeRoles(ADMIN)`);
+  anonymous → `401`, `CUSTOMER`/`STAFF` → `403` `FORBIDDEN`.
+- Only the safe `toNotificationOutput` shape is ever serialized — the internal
+  `payload` audit snapshot (order/payment details) never leaves the backend;
+  consumers correlate via `entityRef`.
+- Query filters are validated against the real
+  `NOTIFICATION_STATUS_VALUES` / `NOTIFICATION_EVENT_TYPE_VALUES` enums.
+- The acting ADMIN never needs their id for read-only list/detail; no body is
+  accepted.
+
+#### `GET /api/v1/admin/notifications` — ADMIN
+
+List notifications (newest first). Query (OPT-IN filters): `status`
+(`QUEUED|SENT|FAILED|SKIPPED`), `eventType` (one of the Phase 11 event types),
+`page`, `limit`. `200` with `data.notifications` (each: `{ id, recipient,
+channel, eventType, templateKey, entityRef, status, attempts, lastAttemptAt,
+lastError, provider, providerRef, deliveredAt, createdAt, updatedAt }`) +
+`data.pagination`. Unknown `status` → `400` `INVALID_NOTIFICATION_STATUS`;
+unknown `eventType` → `400` `INVALID_NOTIFICATION_EVENT_TYPE`.
+
+#### `GET /api/v1/admin/notifications/:id` — ADMIN
+
+Admin view of one notification (same safe shape as the list). Malformed id →
+`400` `INVALID_NOTIFICATION`; unknown id → `404` `NOTIFICATION_NOT_FOUND`.
+
 ## 7. Planned Endpoint Groups
 
 **Planned — to be finalized per module in their implementing phases.**
 
 | Domain | Routes | Phase |
 | ------ | ------ | ----- |
-| Customers | `/api/v1/admin/customers*` | Phase XX |
+| Customers | `/api/v1/admin/customers*` | **Implemented (Phase 15)** — ADMIN-only read list + detail, see the Admin Customers section above |
 | Orders | `/api/v1/admin/orders*`, `/api/v1/customer/orders*` | **Implemented (Phase 07)** — see the Orders sections above |
 | Payments | `/api/v1/admin/payments*`, `/api/v1/payment-methods`, `/api/v1/orders/:orderId/payment` | **Implemented (Phase 08)** — see the Payments sections above (webhooks remain Phase XX) |
 | Returns | `/api/v1/orders/:orderId/returns*`, `/api/v1/admin/returns*` | **Implemented (Phase 10)** — see the Returns section above |
 | Refunds | `/api/v1/admin/refunds*` | **Implemented (Phase 10)** — see the Refunds section above |
+| Reviews | `GET/POST /api/v1/products/:productId/reviews`, `/api/v1/admin/reviews*` | **Implemented (Phase 12)** — see the Reviews section above |
 | Expenses | `/api/v1/admin/expenses*` | Phase XX |
 | Analytics | `/api/v1/admin/analytics*` | Phase XX |
 | Staff/admin management | `/api/v1/admin/users*` | Phase XX |
 | Courier | `/api/v1/admin/orders/:orderId/courier/*`, `/api/v1/admin/shipments*`, `/api/v1/orders/:orderId/tracking`, `/api/v1/webhooks/pathao` | **Implemented (Phase 09)** — see the Courier section above |
-| Notifications | — (no HTTP routes) | **Implemented (Phase 11)** as an INTERNAL infrastructure module — see note below |
+| Notifications | `/api/v1/admin/notifications*` (ADMIN read-only audit surface) | **Implemented (Phase 15)** — see the Admin Notifications section above; delivery remains internal (Phase 11) |
 | Settings / audit logs | `/api/v1/admin/settings*`, `/api/v1/admin/audit-logs*` | Phase XX |
 
 The inventory group is **implemented (Phase 06)** at `/api/v1/inventory` — all
@@ -1368,14 +1559,22 @@ Returns / Refunds sections above. Order-level `RETURN_REQUESTED` / `RETURNED`
 states remain reserved for a future fulfillment phase; the return lifecycle is
 a separate document state machine.
 
+The reviews group is **implemented (Phase 12)** at
+`/api/v1/products/:productId/reviews` (public APPROVED reads + CUSTOMER
+submission) and `/api/v1/admin/reviews` (ADMIN-only moderation) — see the
+Reviews section above.
+
 Notifications/email (Phase 11, ADR-0019) is an **internal infrastructure
-module** and exposes **NO HTTP notification routes** — there is no
-`/api/v1/admin/notifications*`, no customer notification-management endpoint,
-and no customer notification center. Notification delivery is triggered
-internally by business services (`maybeNotify` after a committed order/payment
-operation) and delivered through the configurable email provider (mock in
-development/tests, SMTP in production). The `Notification` collection is an
-audit/retry record; a customer-facing inbox is future work.
+module** whose delivery is triggered internally by business services
+(`maybeNotify` after a committed order/payment operation) and delivered through
+the configurable email provider (mock in development/tests, SMTP in
+production). Since Phase 15 there IS a read-only ADMIN audit surface at
+`/api/v1/admin/notifications` (list + detail; see the Admin Notifications
+section above), but there is **no customer notification-management endpoint and
+no customer notification center** — the `Notification` document has no
+read/unread state, so no mark-as-read or inbox endpoints exist. The
+`Notification` collection remains an audit/retry record; a customer-facing
+inbox is future work.
 
 Each protected group mounts with `authenticate` + `resolveCurrentUser` + the
 route-group roles from `docs/rbac-matrix.md`. Exact paths, parameters,

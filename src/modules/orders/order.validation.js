@@ -6,10 +6,12 @@ const {
   ORDER_LIMITS,
   ORDER_INPUT_FIELDS,
   PAYMENT_METHODS,
+  PAYMENT_METHOD_VALUES,
   ORDER_MESSAGES,
 } = require('./order.constants');
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function invalidOrder(message) {
   return new ApiError(400, message, ERROR_CODES.INVALID_ORDER);
@@ -76,6 +78,32 @@ function optionalString(value, name, max, errorFn) {
   return trimmed;
 }
 
+/**
+ * Optional email: validated ONLY when provided (guest checkout). Missing,
+ * null, or empty/whitespace → null. When present it must be a string within
+ * ORDER_LIMITS.EMAIL_MAX and match the basic email shape; the normalized value
+ * is trimmed and lower-cased (mirrors the User email normalization).
+ */
+function optionalEmail(value, name, errorFn) {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw errorFn(`${name} must be a string or null`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length > ORDER_LIMITS.EMAIL_MAX) {
+    throw errorFn(`${name} must be at most ${ORDER_LIMITS.EMAIL_MAX} characters`);
+  }
+  if (!EMAIL_PATTERN.test(trimmed)) {
+    throw errorFn(`${name} must be a valid email address`);
+  }
+  return trimmed.toLowerCase();
+}
+
 function normalizeDeliveryAddress(raw, errorFn) {
   if (!isPlainObject(raw)) {
     throw errorFn('delivery.address must be an object');
@@ -95,6 +123,7 @@ function normalizeDeliveryAddress(raw, errorFn) {
     district: assertRequiredString(raw.district, 'delivery.address.district', ORDER_LIMITS.DISTRICT_MAX, errorFn),
     postalCode: assertRequiredString(raw.postalCode, 'delivery.address.postalCode', ORDER_LIMITS.POSTAL_CODE_MAX, errorFn),
     country: normalizeCountry(raw.country, errorFn),
+    email: optionalEmail(raw.email, 'delivery.address.email', errorFn),
   };
 }
 
@@ -152,9 +181,9 @@ function normalizePaymentMethod(raw) {
   if (raw === undefined || raw === null) {
     return PAYMENT_METHODS.COD;
   }
-  if (raw !== PAYMENT_METHODS.COD && raw !== PAYMENT_METHODS.MANUAL) {
+  if (!PAYMENT_METHOD_VALUES.includes(raw)) {
     throw invalidOrder(
-      `paymentMethod must be "${PAYMENT_METHODS.COD}" or "${PAYMENT_METHODS.MANUAL}" in this phase`
+      `paymentMethod must be one of: ${PAYMENT_METHOD_VALUES.join(', ')}`
     );
   }
   return raw;
@@ -187,9 +216,37 @@ function validateTransitionInput(body) {
   };
 }
 
+/**
+ * Validates the PUBLIC order-status lookup query. Requires the delivery phone
+ * AND exactly one of `orderId` / `orderNumber`, so a bare order identifier can
+ * never reveal an order.
+ */
+function validateOrderStatusLookup(query) {
+  if (!isPlainObject(query)) {
+    throw invalidOrder('Query parameters are required');
+  }
+  const hasOrderId = typeof query.orderId === 'string' && query.orderId.trim() !== '';
+  const hasOrderNumber =
+    typeof query.orderNumber === 'string' && query.orderNumber.trim() !== '';
+  if (hasOrderId && hasOrderNumber) {
+    throw invalidOrder('Provide either orderId or orderNumber, not both');
+  }
+  if (!hasOrderId && !hasOrderNumber) {
+    throw invalidOrder('orderId or orderNumber is required');
+  }
+  const phone = assertRequiredString(query.phone, 'phone', ORDER_LIMITS.PHONE_MAX, invalidOrder);
+  if (hasOrderId) {
+    return {
+      value: { orderId: assertObjectId(query.orderId.trim(), 'orderId'), phone },
+    };
+  }
+  return { value: { orderNumber: query.orderNumber.trim(), phone } };
+}
+
 module.exports = {
   validateCheckoutInput,
   validateIdempotencyKey,
+  validateOrderStatusLookup,
   validateTransitionInput,
   isPlainObject,
   OBJECT_ID_PATTERN,

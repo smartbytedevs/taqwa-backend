@@ -8,6 +8,7 @@
  */
 
 const express = require('express');
+const crypto = require('crypto');
 const { ROLES, ACCOUNT_STATUSES } = require('../../src/constants');
 const { UserService } = require('../../src/modules/users/user.service');
 const { CartService } = require('../../src/modules/cart/cart.service');
@@ -109,11 +110,24 @@ function createStubUserRepository(users) {
     findByAuthProviderId: async (authProviderId) =>
       users.find((u) => u.authProviderId === authProviderId) || null,
     create: async (data) => {
-      const created = { _id: `generated-${data.authProviderId}`, ...data };
+      // Provisioned identities (e.g. guest users) must carry a valid 24-hex
+      // ObjectId: CartService and checkout assertObjectId(customerId).
+      const id = crypto
+        .createHash('sha1')
+        .update(data.authProviderId)
+        .digest('hex')
+        .slice(0, 24);
+      const created = { _id: id, ...data };
       users.push(created);
       return created;
     },
   };
+}
+
+const GUEST_ID_HEADER = 'x-guest-id';
+
+function guestHeaders(guestId) {
+  return { [GUEST_ID_HEADER]: guestId };
 }
 
 function seedUsers() {
@@ -147,6 +161,7 @@ function buildApp({
   courierProvider,
   autoDispatchOnConfirm = false,
   webhookSecret = 'test-secret',
+  notificationService,
 } = {}) {
   const effectiveVerifier = appVerifier || defaultVerifier;
   const userService = new UserService({
@@ -195,6 +210,7 @@ function buildApp({
   const courierService = new CourierService({
     shipmentRepository: shipmentRepo,
     orderRepository: orderRepo,
+    paymentRepository: paymentRepo,
     provider: courierProvider || createMockCourierProvider(),
     config: {
       defaultItemWeightKg: 0.5,
@@ -218,6 +234,7 @@ function buildApp({
     variantRepository: variantRepo,
     reservationService,
     courierService,
+    notificationService,
     runTransaction: transaction,
   });
 
@@ -225,6 +242,7 @@ function buildApp({
     orderRepository: orderRepo,
     orderService,
     courierService,
+    paymentRepository: paymentRepo,
     autoDispatchOnConfirm,
   });
 
@@ -244,7 +262,7 @@ function buildApp({
   );
   app.use(
     '/api/v1/payment-methods',
-    createPaymentMethodRouter({ paymentMethodService, userService, verifier: effectiveVerifier })
+    createPaymentMethodRouter({ paymentMethodService })
   );
   app.use(
     '/api/v1/admin/orders',
@@ -366,6 +384,8 @@ module.exports = {
   buildApp,
   withServer,
   request,
+  GUEST_ID_HEADER,
+  guestHeaders,
   VALID_ADDRESS,
   checkoutBody,
   setupAuth,

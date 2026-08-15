@@ -595,7 +595,42 @@ test('POST as ADMIN rejects operator injection and unknown fields', withServer(
   }
 ));
 
-test('POST as ADMIN rejects a measurement guide whose sizes are not offered', withServer(
+test('POST as ADMIN creates a product with no variants', withServer(
+  () => buildApp({ users: seedUsers(), products: [] }),
+  async (baseUrl) => {
+    const res = await post(
+      `${baseUrl}/api/v1/products`,
+      tokenAdmin,
+      productPayload({ variants: [] })
+    );
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.data.product.slug, 'premium-abaya');
+    assert.deepEqual(body.data.product.variants, [], 'no variants created');
+    assert.equal(body.data.product.measurementGuide, null);
+  }
+));
+
+test('POST as ADMIN accepts an image-only measurement guide without variants', withServer(
+  () => buildApp({ users: seedUsers(), products: [] }),
+  async (baseUrl) => {
+    const res = await post(
+      `${baseUrl}/api/v1/products`,
+      tokenAdmin,
+      productPayload({
+        variants: [],
+        measurementGuide: { imageUrl: 'https://cdn.example.com/guide.jpg' },
+      })
+    );
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.deepEqual(body.data.product.measurementGuide, {
+      imageUrl: 'https://cdn.example.com/guide.jpg',
+    });
+  }
+));
+
+test('POST as ADMIN rejects legacy structured measurement guides', withServer(
   () => buildApp({ users: seedUsers(), products: [] }),
   async (baseUrl) => {
     const res = await post(
@@ -609,6 +644,20 @@ test('POST as ADMIN rejects a measurement guide whose sizes are not offered', wi
           sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
         },
       })
+    );
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error.code, ERROR_CODES.INVALID_MEASUREMENT_GUIDE);
+  }
+));
+
+test('POST as ADMIN rejects an invalid measurement guide image URL', withServer(
+  () => buildApp({ users: seedUsers(), products: [] }),
+  async (baseUrl) => {
+    const res = await post(
+      `${baseUrl}/api/v1/products`,
+      tokenAdmin,
+      productPayload({ measurementGuide: { imageUrl: 'not-a-url' } })
     );
     assert.equal(res.status, 400);
     const body = await res.json();

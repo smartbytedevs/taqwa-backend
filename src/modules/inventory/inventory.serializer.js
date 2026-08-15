@@ -34,7 +34,10 @@ function isOutOfStock(inventory) {
 function serializeInventory(inventory) {
   return {
     id: String(inventory._id || inventory.id),
-    productVariantId: String(inventory.productVariantId || ''),
+    productId: inventory.productId ? String(inventory.productId) : null,
+    productVariantId: inventory.productVariantId ? String(inventory.productVariantId) : null,
+    outletId: inventory.outletId ? String(inventory.outletId) : null,
+    isInitialized: true,
     onlineQuantity: inventory.onlineQuantity,
     offlineQuantity: inventory.offlineQuantity,
     reservedQuantity: inventory.reservedQuantity,
@@ -48,11 +51,42 @@ function serializeInventory(inventory) {
   };
 }
 
+/**
+ * Synthetic "Not initialized" row for an ACTIVE product that has NO inventory
+ * record (neither a Simple-Product record with `productVariantId: null` nor a
+ * record for any of its variants). The inventory list returns these so admins
+ * can see and initialize stock for catalog products that were never set up.
+ * NO inventory record is created by listing — the `id` is `null` and every
+ * quantity is `0`. Initialization must go through `POST /inventory/initialize`.
+ */
+function serializeUninitializedProduct(product) {
+  return {
+    id: null,
+    productId: String(product._id || product.id),
+    productVariantId: null,
+    outletId: null,
+    isInitialized: false,
+    productName: product.name || null,
+    onlineQuantity: 0,
+    offlineQuantity: 0,
+    reservedQuantity: 0,
+    availableOnlineQuantity: 0,
+    totalPhysicalQuantity: 0,
+    isLowStock: true,
+    isOutOfStock: true,
+    lowStockThreshold: 0,
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
 function serializeInventoryMovement(movement) {
   return {
     id: String(movement._id || movement.id),
     inventoryId: String(movement.inventoryId || ''),
-    productVariantId: String(movement.productVariantId || ''),
+    productId: movement.productId ? String(movement.productId) : null,
+    productVariantId: movement.productVariantId ? String(movement.productVariantId) : null,
+    outletId: movement.outletId ? String(movement.outletId) : null,
     type: movement.type,
     quantity: movement.quantity,
     fromLocation: movement.fromLocation || null,
@@ -89,6 +123,7 @@ module.exports = {
   isLowStock,
   isOutOfStock,
   serializeInventory,
+  serializeUninitializedProduct,
   serializeInventoryMovement,
   serializeReservation,
 };

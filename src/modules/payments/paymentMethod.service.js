@@ -2,7 +2,7 @@
 
 const ApiError = require('../../utils/ApiError');
 const { ERROR_CODES } = require('../../constants');
-const { PAYMENT_MESSAGES } = require('./payment.constants');
+const { PAYMENT_MESSAGES, PAYMENT_METHOD_TYPES } = require('./payment.constants');
 const { assertObjectId } = require('./paymentMethod.validation');
 const {
   serializePaymentMethodForCustomer,
@@ -40,6 +40,14 @@ class PaymentMethodService {
     );
   }
 
+  cardMetadataNotAllowed() {
+    return new ApiError(
+      400,
+      'CARD payment methods do not accept manual transfer metadata',
+      ERROR_CODES.INVALID_PAYMENT_METHOD
+    );
+  }
+
   isDuplicateKeyError(err) {
     return Boolean(
       err &&
@@ -74,6 +82,16 @@ class PaymentMethodService {
     const existing = await this.paymentMethodRepository.findById(paymentMethodId);
     if (!existing) {
       throw this.paymentMethodNotFound();
+    }
+    const mergedType = updates.type || existing.type || PAYMENT_METHOD_TYPES.MANUAL;
+    const mergedMetadata = updates.metadata !== undefined ? updates.metadata : existing.metadata || {};
+    if (mergedType === PAYMENT_METHOD_TYPES.CARD) {
+      const hasManualFields = Object.values(mergedMetadata).some(
+        (value) => value !== null && value !== undefined && value !== ''
+      );
+      if (hasManualFields) {
+        throw this.cardMetadataNotAllowed();
+      }
     }
     const updated = await this.paymentMethodRepository.updateById(
       paymentMethodId,

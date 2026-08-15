@@ -9,6 +9,7 @@ const InventoryMovement = require('../../../src/modules/inventory/inventoryMovem
 const { MOVEMENT_TYPE_VALUES } = require('../../../src/modules/inventory/inventory.constants');
 
 const INVENTORY_ID = '507f1f77bcf86cd799439001';
+const PRODUCT_ID = '507f1f77bcf86cd799439010';
 const VARIANT_ID = '507f1f77bcf86cd799439031';
 const USER_ID = '507f1f77bcf86cd799439090';
 
@@ -38,16 +39,35 @@ test('creates a valid movement record', async () => {
   assert.equal(String(movement.performedBy), USER_ID);
 });
 
-test('requires inventoryId, productVariantId, type, quantity, and performedBy', async () => {
+test('requires inventoryId, type, quantity, and performedBy (subject ids are optional)', async () => {
   const movement = new InventoryMovement({});
   await assert.rejects(movement.validate(), (err) => {
     assert.ok(err.errors.inventoryId, 'inventoryId validation error');
-    assert.ok(err.errors.productVariantId, 'productVariantId validation error');
     assert.ok(err.errors.type, 'type validation error');
     assert.ok(err.errors.quantity, 'quantity validation error');
     assert.ok(err.errors.performedBy, 'performedBy validation error');
+    assert.equal(err.errors.productVariantId, undefined, 'productVariantId is now optional');
+    assert.equal(err.errors.productId, undefined, 'productId is now optional');
     return true;
   });
+});
+
+test('accepts a product-scoped movement (productId set, productVariantId null)', async () => {
+  const movement = new InventoryMovement(
+    validMovementData({ productVariantId: null, productId: PRODUCT_ID })
+  );
+  await movement.validate();
+  assert.equal(String(movement.productId), PRODUCT_ID);
+  assert.equal(movement.productVariantId, null);
+});
+
+test('accepts a variant-scoped movement with productId resolved', async () => {
+  const movement = new InventoryMovement(
+    validMovementData({ productId: PRODUCT_ID, productVariantId: VARIANT_ID })
+  );
+  await movement.validate();
+  assert.equal(String(movement.productId), PRODUCT_ID);
+  assert.equal(String(movement.productVariantId), VARIANT_ID);
 });
 
 test('restricts type to the movement enum', async () => {

@@ -1,6 +1,11 @@
 'use strict';
 
-const { NOTIFICATION_CHANNELS } = require('./notification.constants');
+const ApiError = require('../../utils/ApiError');
+const { ERROR_CODES } = require('../../constants');
+const { normalizePagination } = require('../../utils/pagination');
+const { assertObjectId } = require('./notification.validation');
+const { toNotificationOutput } = require('./notification.serializer');
+const { NOTIFICATION_CHANNELS, NOTIFICATION_STATUSES, NOTIFICATION_MESSAGES } = require('./notification.constants');
 const {
   NOTIFICATION_ERROR_CODES,
   NotificationError,
@@ -40,14 +45,82 @@ function createMaybeNotify(notificationService) {
 }
 
 /**
+ * Best-effort ADMIN notification dispatcher factory. Mirrors `createMaybeNotify`
+ * but targets `notifyAdmin` (ADMIN channel — admin dashboard events). A missing
+ * notificationService is a no-op and provider/render errors are swallowed.
+ */
+function createMaybeNotifyAdmin(notificationService) {
+  if (!notificationService || typeof notificationService.notifyAdmin !== 'function') {
+    return async function maybeNotifyAdmin() {
+      return null;
+    };
+  }
+  return async function maybeNotifyAdmin({ userId, eventType, data }) {
+    try {
+      return await notificationService.notifyAdmin({ userId, eventType, data });
+    } catch (err) {
+      console.error('[notifications] failed to notify admin', {
+        eventType,
+        userId,
+        error: err && err.message ? err.message : String(err),
+      });
+      return null;
+    }
+  };
+}
+
+/**
+ * Best-effort ADMIN EMAIL dispatcher factory (Phase 11, ADR-0019). Mirrors
+ * `createMaybeNotify` but targets `notifyAdminEmail` (EMAIL channel sent to the
+ * configured admin address — e.g. the "new order received" email). A missing
+ * notificationService is a no-op and provider/render errors are swallowed, so
+ * the admin email can never affect the business operation that triggered it.
+ */
+function createMaybeNotifyAdminEmail(notificationService) {
+  if (!notificationService || typeof notificationService.notifyAdminEmail !== 'function') {
+    return async function maybeNotifyAdminEmail() {
+      return null;
+    };
+  }
+  return async function maybeNotifyAdminEmail({ userId, to, eventType, data }) {
+    try {
+      return await notificationService.notifyAdminEmail({ userId, to, eventType, data });
+    } catch (err) {
+      console.error('[notifications] failed to notify admin by email', {
+        eventType,
+        userId,
+        error: err && err.message ? err.message : String(err),
+      });
+      return null;
+    }
+  };
+}
+
+/**
  * Notification business logic (Phase 11, ADR-0019).
  *
- * Creates a Notification audit record (at QUEUED — the retry safety net) and
- * attempts best-effort delivery through the injected email service. The
- * business operation that triggered the notification is NEVER affected:
+ * Creates a Notification audit record and attempts best-effort delivery. Two
+ * channels share this service:
  *
- *   - disabled / unknown channel / missing recipient (user without email) →
- *     nothing persisted (a user without an email has no deliverable address).
+ *   - `notify`     (EMAIL) — customer-facing transactional email. The record
+ *     starts QUEUED (the retry safety net) and is moved to SENT / FAILED /
+ *     SKIPPED by the email provider outcome.
+ *   - `notifyAdmin` (ADMIN) — admin dashboard event. There is no email; the
+ *     record is persisted directly as SENT ("available in the admin
+ *     notification list") with a rendered `title`/`message`.
+ *   - `notifyAdminEmail` (EMAIL) — admin-facing transactional email (e.g. the
+ *     "new order received" email). Same EMAIL delivery pipeline as `notify`,
+ *     but the destination is the configured ADMIN_EMAIL (or an explicit `to`)
+ *     and the recipient of the audit record is the user whose action triggered
+ *     it (so per-order dedupe matches the other admin channels).
+ *
+ * The business operation that triggered a notification is NEVER affected:
+ *
+ *   - disabled / unknown channel / unknown recipient (no user) → nothing
+ *     persisted.
+ *   - user without an email: falls back to the checkout-provided
+ *     `data.customerEmail` (guest checkout); if neither exists → nothing
+ *     persisted (no deliverable address).
  *   - unknown event type / template render bug → NotificationError (callers
  *     swallow via maybeNotify and log).
  *   - provider failure → the Notification is marked FAILED with the provider
@@ -67,6 +140,9 @@ class NotificationService {
     enabled = true,
     dedupeWindowMs = DEFAULT_DEDUPE_WINDOW_MS,
     now = Date.now,
+    adminEmail = null,
+    adminDashboardBaseUrl = null,
+    storefrontBaseUrl = null,
   }) {
     if (!notificationRepository || typeof notificationRepository.create !== 'function') {
       throw new Error('NotificationService requires a notificationRepository');
@@ -81,6 +157,20 @@ class NotificationService {
     this.enabled = Boolean(enabled);
     this.dedupeWindowMs = Number(dedupeWindowMs) || 0;
     this.now = now;
+    // Destination of the admin NEW ORDER email (ADMIN_ORDER_PLACED_EMAIL).
+    // Empty disables the admin email (the order flow never fails because of
+    // it). `adminDashboardBaseUrl` builds the "View Order in Admin Dashboard"
+    // deep link from the order's entityRef.
+    this.adminEmail = adminEmail || null;
+    this.adminDashboardBaseUrl = adminDashboardBaseUrl
+      ? String(adminDashboardBaseUrl).replace(/\/+$/, '')
+      : null;
+    // Base URL of the public customer storefront, used to build the "Track Your
+    // Order" link (`<base>/track/<orderNumber>`) that the customer ORDER_PLACED
+    // template renders. The order number is customer-safe (never a Mongo id).
+    this.storefrontBaseUrl = storefrontBaseUrl
+      ? String(storefrontBaseUrl).replace(/\/+$/, '')
+      : null;
   }
 
   isEnabled() {
@@ -106,7 +196,15 @@ class NotificationService {
     }
 
     const user = await this.userRepository.findById(userId);
-    if (!user || !user.email) {
+    if (!user) {
+      return null; // no known recipient identity — nothing to record
+    }
+    // Recipient resolution: the account email wins (signed-in customers keep
+    // their existing email). A user without an account email may still provide
+    // a checkout-time email (`data.customerEmail`, e.g. guest checkout) which
+    // is used as the fallback deliverable address.
+    const email = user.email || (data && data.customerEmail) || null;
+    if (!email) {
       return null; // no deliverable address — nothing to record
     }
 
@@ -125,14 +223,28 @@ class NotificationService {
     }
 
     const customer = {
-      name: user.displayName || user.email,
-      email: user.email,
+      name: user.displayName || email,
+      email,
       phone: user.phone || null,
     };
 
+    // When the storefront base URL is configured and the event carries an order
+    // number, append the customer-facing "Track Your Order" deep link. It is
+    // built from the public order number only — never a Mongo id — and is
+    // harmless to carry on other order-scoped events (payment/courier) whose
+    // templates simply ignore it.
+    let renderData = data;
+    const orderNumber = data.order && data.order.orderNumber;
+    if (this.storefrontBaseUrl && orderNumber) {
+      renderData = {
+        ...data,
+        trackOrderUrl: `${this.storefrontBaseUrl}/track/${String(orderNumber)}`,
+      };
+    }
+
     let rendered;
     try {
-      rendered = template.render({ customer, data });
+      rendered = template.render({ customer, data: renderData });
     } catch (err) {
       throw new NotificationError(
         NOTIFICATION_ERROR_CODES.RENDER_FAILED,
@@ -144,11 +256,12 @@ class NotificationService {
     const now = new Date();
     const notification = await this.notificationRepository.create({
       recipient: userId,
+      recipientEmail: email,
       channel,
       eventType,
       templateKey: template.key || eventType,
       entityRef,
-      payload: data,
+      payload: renderData,
       status: 'QUEUED',
       attempts: 0,
     });
@@ -183,6 +296,250 @@ class NotificationService {
 
     return notification;
   }
+
+  /**
+   * Records an ADMIN-channel notification (admin dashboard event — new order,
+   * new customer review). Unlike `notify` there is no email: the template
+   * renders a short human-readable `{ title, message }` and the record is
+   * persisted directly as SENT (deliveredAt = now) so it appears immediately
+   * in the ADMIN notification list.
+   *
+   * `userId` is the authenticated user whose action triggered the event (used
+   * as the recipient for the dedupe guard); it is never emailed and never
+   * rendered as text. Returns the Notification document, or `null` when
+   * disabled or deduplicated within the window.
+   */
+  async notifyAdmin({ userId, eventType, data = {} }) {
+    if (!this.enabled) {
+      return null;
+    }
+    const template = this.templateRegistry[eventType];
+    if (!template) {
+      throw new NotificationError(
+        NOTIFICATION_ERROR_CODES.UNKNOWN_EVENT_TYPE,
+        `Unknown notification event type: ${eventType}`
+      );
+    }
+
+    const entityRef = data.entityRef ? String(data.entityRef) : null;
+    if (entityRef && this.dedupeWindowMs > 0) {
+      const since = new Date(this.now() - this.dedupeWindowMs);
+      const existing = await this.notificationRepository.findRecentDuplicate(
+        userId,
+        eventType,
+        entityRef,
+        since
+      );
+      if (existing) {
+        return null; // already notified for this entity within the window
+      }
+    }
+
+    let rendered;
+    try {
+      rendered = template.render({ data });
+    } catch (err) {
+      throw new NotificationError(
+        NOTIFICATION_ERROR_CODES.RENDER_FAILED,
+        `Template render failed for ${eventType}: ${err.message || String(err)}`,
+        err
+      );
+    }
+
+    const now = new Date();
+    const notification = await this.notificationRepository.create({
+      recipient: userId,
+      channel: NOTIFICATION_CHANNELS.ADMIN,
+      eventType,
+      templateKey: template.key || eventType,
+      entityRef,
+      payload: {
+        title: rendered.title || null,
+        message: rendered.message || null,
+        ...data,
+      },
+      status: NOTIFICATION_STATUSES.SENT,
+      attempts: 1,
+      deliveredAt: now,
+    });
+    return notification;
+  }
+
+  /**
+   * Sends an admin-facing EMAIL notification (e.g. ADMIN_ORDER_PLACED_EMAIL —
+   * "new order received"). Uses the same best-effort EMAIL pipeline as
+   * `notify`, but:
+   *
+   *   - the destination is `to` (when provided) or the configured `adminEmail`;
+   *   - the audit record's `recipient` is `userId` — the user whose action
+   *     triggered the event (the customer who placed the order), so the
+   *     within-window dedupe guard covers exactly one notification per
+   *     { customer, event, entity };
+   *   - `recipientEmail` records the actual admin address it was sent to;
+   *   - when `adminDashboardBaseUrl` is set, `data.adminOrderUrl` is appended
+   *     to the rendered payload so templates can deep-link to the admin
+   *     dashboard without knowing the base URL themselves.
+   *
+   * Best-effort: a missing/empty admin email returns null (nothing recorded);
+   * provider failures are recorded as FAILED and never thrown.
+   */
+  async notifyAdminEmail({ userId, eventType, to = null, data = {} }) {
+    if (!this.enabled) {
+      return null;
+    }
+    const template = this.templateRegistry[eventType];
+    if (!template) {
+      throw new NotificationError(
+        NOTIFICATION_ERROR_CODES.UNKNOWN_EVENT_TYPE,
+        `Unknown notification event type: ${eventType}`
+      );
+    }
+    const recipientEmail = (to || this.adminEmail || '').trim();
+    if (!recipientEmail) {
+      console.warn('[notifications] admin email skipped: no admin email configured', { eventType });
+      return null;
+    }
+
+    const entityRef = data.entityRef ? String(data.entityRef) : null;
+    if (entityRef && this.dedupeWindowMs > 0) {
+      const since = new Date(this.now() - this.dedupeWindowMs);
+      const existing = await this.notificationRepository.findRecentDuplicate(
+        userId,
+        eventType,
+        entityRef,
+        since
+      );
+      if (existing) {
+        return null; // already notified for this entity within the window
+      }
+    }
+
+    let renderData = data;
+    if (this.adminDashboardBaseUrl && entityRef) {
+      renderData = {
+        ...data,
+        adminOrderUrl: `${this.adminDashboardBaseUrl}/admin/orders/${entityRef}`,
+      };
+    }
+
+    let rendered;
+    try {
+      rendered = template.render({ data: renderData });
+    } catch (err) {
+      throw new NotificationError(
+        NOTIFICATION_ERROR_CODES.RENDER_FAILED,
+        `Template render failed for ${eventType}: ${err.message || String(err)}`,
+        err
+      );
+    }
+
+    const now = new Date();
+    const notification = await this.notificationRepository.create({
+      recipient: userId,
+      recipientEmail,
+      channel: NOTIFICATION_CHANNELS.EMAIL,
+      eventType,
+      templateKey: template.key || eventType,
+      entityRef,
+      payload: renderData,
+      status: NOTIFICATION_STATUSES.QUEUED,
+      attempts: 0,
+    });
+
+    if (!this.emailService || typeof this.emailService.sendEmail !== 'function') {
+      await this.notificationRepository.markSkipped(notification._id, {
+        reason: 'No email provider configured',
+        at: now,
+      });
+      return notification;
+    }
+
+    try {
+      const result = await this.emailService.sendEmail({
+        to: recipientEmail,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+      });
+      await this.notificationRepository.markSent(notification._id, {
+        provider: (result && result.provider) || this.emailService.provider || null,
+        providerRef: (result && result.messageId) || null,
+        deliveredAt: now,
+      });
+    } catch (err) {
+      await this.notificationRepository.markFailed(notification._id, {
+        code: (err && err.code) || 'EMAIL_SEND_FAILED',
+        message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
+        at: now,
+      });
+    }
+
+    return notification;
+  }
+
+  // ---------------------------------------------------------------------
+  // Admin surface (ADMIN-only read audit trail)
+  // ---------------------------------------------------------------------
+
+  notificationNotFound() {
+    return new ApiError(
+      404,
+      NOTIFICATION_MESSAGES.NOTIFICATION_NOT_FOUND,
+      ERROR_CODES.NOTIFICATION_NOT_FOUND
+    );
+  }
+
+  /**
+   * ADMIN list of notifications (newest first), optionally filtered by the
+   * validated `status` / `eventType` filters from the controller. Only the
+   * safe `toNotificationOutput` shape is ever serialized — `payload` is an
+   * internal audit snapshot and never leaves the backend.
+   */
+  async listNotifications({ status, eventType, page, limit }) {
+    const filter = {};
+    if (status !== undefined && status !== null && status !== '') {
+      filter.status = status;
+    }
+    if (eventType !== undefined && eventType !== null && eventType !== '') {
+      filter.eventType = eventType;
+    }
+    const { page: safePage, limit: safeLimit, skip } = normalizePagination({ page, limit });
+    const [docs, total] = await Promise.all([
+      this.notificationRepository.findMany(filter, {
+        sort: { createdAt: -1 },
+        skip,
+        limit: safeLimit,
+      }),
+      this.notificationRepository.count(filter),
+    ]);
+    return {
+      notifications: docs.map((doc) => toNotificationOutput(doc)),
+      pagination: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
+  /**
+   * ADMIN detail of one notification. 404 when the id is malformed or no
+   * matching notification exists.
+   */
+  async getNotification(id) {
+    assertObjectId(id, 'id');
+    const doc = await this.notificationRepository.findById(id);
+    if (!doc) {
+      throw this.notificationNotFound();
+    }
+    return toNotificationOutput(doc);
+  }
 }
 
-module.exports = { NotificationService, createMaybeNotify };
+module.exports = {
+  NotificationService,
+  createMaybeNotify,
+  createMaybeNotifyAdmin,
+  createMaybeNotifyAdminEmail,
+};

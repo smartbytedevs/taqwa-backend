@@ -99,6 +99,16 @@ const deliveryAddressSchema = new Schema(
     district: { type: String, required: true, trim: true, maxlength: ORDER_LIMITS.DISTRICT_MAX },
     postalCode: { type: String, required: true, trim: true, maxlength: ORDER_LIMITS.POSTAL_CODE_MAX },
     country: { type: String, required: true, trim: true, maxlength: 2, uppercase: true },
+    // Optional delivery-contact email (guest checkout): normalized the same way
+    // as the User email (trimmed, lower-cased). Signed-in customers keep their
+    // account email; this is the fallback recipient for the ORDER_PLACED email.
+    email: {
+      type: String,
+      default: null,
+      trim: true,
+      lowercase: true,
+      maxlength: ORDER_LIMITS.EMAIL_MAX,
+    },
   },
   { _id: false }
 );

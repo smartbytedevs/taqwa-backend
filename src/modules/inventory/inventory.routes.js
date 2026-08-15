@@ -13,6 +13,10 @@ const { ReservationService } = require('./reservation.service');
 const { createInventoryController } = require('./inventory.controller');
 const { createVariantRepository } = require('../products/variants/productVariant.repository');
 const ProductVariant = require('../products/variants/productVariant.model');
+const { createProductRepository } = require('../products/product.repository');
+const Product = require('../products/product.model');
+const { createOutletRepository } = require('../outlets/outlet.repository');
+const Outlet = require('../outlets/outlet.model');
 const authenticate = require('../../middlewares/authenticate');
 const resolveCurrentUser = require('../../middlewares/resolveCurrentUser');
 const authorizeRoles = require('../../middlewares/authorizeRoles');
@@ -37,6 +41,8 @@ const defaultInventoryService = new InventoryService({
   inventoryRepository: defaultInventoryRepository,
   movementRepository: defaultMovementRepository,
   variantRepository: defaultVariantRepository,
+  outletRepository: createOutletRepository(Outlet),
+  productRepository: createProductRepository(Product),
 });
 
 const defaultReservationService = new ReservationService({

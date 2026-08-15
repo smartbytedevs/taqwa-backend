@@ -4,7 +4,12 @@ const { assertObjectId } = require('./order.validation');
 const { serializeAdminOrder } = require('./order.serializer');
 const { normalizePagination } = require('../../utils/pagination');
 const { canTransition } = require('./order.state-machine');
-const { ORDER_STATUSES, REACHABLE_ORDER_STATUSES } = require('./order.constants');
+const {
+  ORDER_STATUSES,
+  REACHABLE_ORDER_STATUSES,
+  isManualPaymentMethod,
+} = require('./order.constants');
+const { PAYMENT_STATUSES } = require('../payments/payment.constants');
 const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
 const { createMaybeNotify } = require('../notifications/notification.service');
 
@@ -16,6 +21,10 @@ const { createMaybeNotify } = require('../notifications/notification.service');
  * body field. State transitions delegate to OrderService.performTransition,
  * which owns the atomic conditional status update and the reservation-release
  * side effect for terminal transitions.
+ *
+ * Confirmation of manual-method orders (BKASH/BANK_TRANSFER/MANUAL) requires a
+ * VERIFIED payment — the Order status is the source of truth and a manual-method
+ * order must be paid before it can be confirmed/dispatched.
  */
 class AdminOrderService {
   constructor({
@@ -23,6 +32,7 @@ class AdminOrderService {
     orderService,
     courierService = null,
     notificationService = null,
+    paymentRepository,
     autoDispatchOnConfirm = false,
   }) {
     if (!orderRepository || typeof orderRepository.findMany !== 'function') {
@@ -31,10 +41,14 @@ class AdminOrderService {
     if (!orderService || typeof orderService.performTransition !== 'function') {
       throw new Error('AdminOrderService requires an orderService');
     }
+    if (!paymentRepository || typeof paymentRepository.findOne !== 'function') {
+      throw new Error('AdminOrderService requires a paymentRepository');
+    }
     this.orderRepository = orderRepository;
     this.orderService = orderService;
     this.courierService = courierService;
     this.notificationService = notificationService;
+    this.paymentRepository = paymentRepository;
     this.maybeNotify = createMaybeNotify(notificationService);
     this.autoDispatchOnConfirm = Boolean(autoDispatchOnConfirm);
   }
@@ -125,6 +139,12 @@ class AdminOrderService {
       ORDER_STATUSES.CONFIRMED,
       this.orderService.confirmationNotAllowed()
     );
+    if (isManualPaymentMethod(doc.paymentMethod)) {
+      const payment = await this.paymentRepository.findOne({ orderId: doc._id });
+      if (!payment || payment.status !== PAYMENT_STATUSES.VERIFIED) {
+        throw this.orderService.paymentVerificationRequired();
+      }
+    }
     const updated = await this.orderService.performTransition({
       orderId,
       fromStatus: doc.status,
@@ -133,13 +153,14 @@ class AdminOrderService {
       note,
       notAllowedError: this.orderService.confirmationNotAllowed(),
     });
+    const serialized = serializeAdminOrder(updated);
     await this.maybeAutoDispatch({ orderId, performedBy });
     await this.maybeNotify({
       userId: String(updated.customerId),
       eventType: NOTIFICATION_EVENT_TYPES.ORDER_CONFIRMED,
       data: this.orderService.buildOrderNotificationData(updated),
     });
-    return serializeAdminOrder(updated);
+    return serialized;
   }
 
   async processOrder({ orderId, performedBy, note }) {
@@ -161,6 +182,83 @@ class AdminOrderService {
       userId: String(updated.customerId),
       eventType: NOTIFICATION_EVENT_TYPES.ORDER_PROCESSING,
       data: this.orderService.buildOrderNotificationData(updated),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async shipOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.DISPATCHED,
+      ORDER_STATUSES.SHIPPED,
+      this.orderService.shippingNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.SHIPPED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.shippingNotAllowed(),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async deliverOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.SHIPPED,
+      ORDER_STATUSES.DELIVERED,
+      this.orderService.deliveryNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.DELIVERED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.deliveryNotAllowed(),
+    });
+    await this.maybeNotify({
+      userId: String(updated.customerId),
+      eventType: NOTIFICATION_EVENT_TYPES.ORDER_DELIVERED,
+      data: this.orderService.buildOrderNotificationData(updated),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async returnOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.SHIPPED,
+      ORDER_STATUSES.RETURNED,
+      this.orderService.returnNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.RETURNED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.returnNotAllowed(),
+    });
+    return serializeAdminOrder(updated);
+  }
+
+  async completeOrder({ orderId, performedBy, note }) {
+    const doc = await this.assertTransition(
+      orderId,
+      ORDER_STATUSES.DELIVERED,
+      ORDER_STATUSES.COMPLETED,
+      this.orderService.completionNotAllowed()
+    );
+    const updated = await this.orderService.performTransition({
+      orderId,
+      fromStatus: doc.status,
+      toStatus: ORDER_STATUSES.COMPLETED,
+      performedBy,
+      note,
+      notAllowedError: this.orderService.completionNotAllowed(),
     });
     return serializeAdminOrder(updated);
   }

@@ -7,8 +7,6 @@ const {
   PRODUCT_LIMITS,
   PRODUCT_FIELDS,
   DISCOUNT_TYPES,
-  MEASUREMENT_UNITS,
-  MEASUREMENT_KEY_PATTERN,
   slugify,
 } = require('./product.constants');
 
@@ -139,19 +137,6 @@ function normalizeCategoryId(raw) {
   return raw;
 }
 
-function assertMeasurementKeySafe(key) {
-  if (
-    typeof key !== 'string' ||
-    key.length === 0 ||
-    key.length > PRODUCT_LIMITS.MEASUREMENT_FIELD_KEY_MAX ||
-    !MEASUREMENT_KEY_PATTERN.test(key)
-  ) {
-    throw invalidMeasurement(
-      `measurement field key "${key}" is invalid — keys must match ${MEASUREMENT_KEY_PATTERN}`
-    );
-  }
-}
-
 function normalizeMeasurementGuide(raw) {
   if (raw === undefined || raw === null) {
     return null;
@@ -159,157 +144,34 @@ function normalizeMeasurementGuide(raw) {
   if (!isPlainObject(raw)) {
     throw invalidMeasurement('measurementGuide must be an object or null');
   }
-  const unknownGuideKeys = Object.keys(raw).filter(
-    (key) => !['unit', 'fields', 'sizes', 'imageUrl'].includes(key)
-  );
+  const unknownGuideKeys = Object.keys(raw).filter((key) => !['imageUrl'].includes(key));
   if (unknownGuideKeys.length > 0) {
     throw invalidMeasurement(
       `measurementGuide unknown field(s): ${unknownGuideKeys.join(', ')}`
     );
   }
 
-  if (typeof raw.unit !== 'string' || !MEASUREMENT_UNITS.includes(raw.unit.toLowerCase())) {
+  if (raw.imageUrl === undefined || raw.imageUrl === null) {
+    return null;
+  }
+  if (typeof raw.imageUrl !== 'string' || !IMAGE_URL_PATTERN.test(raw.imageUrl.trim())) {
+    throw invalidMeasurement('measurementGuide.imageUrl must be a valid http(s) URL');
+  }
+  const imageUrl = raw.imageUrl.trim();
+  if (imageUrl.length > PRODUCT_LIMITS.IMAGE_URL_MAX) {
     throw invalidMeasurement(
-      `measurementGuide.unit must be one of: ${MEASUREMENT_UNITS.join(', ')}`
+      `measurementGuide.imageUrl must be at most ${PRODUCT_LIMITS.IMAGE_URL_MAX} characters`
     );
   }
-  const unit = raw.unit.toLowerCase();
-
-  if (!Array.isArray(raw.fields) || raw.fields.length === 0) {
-    throw invalidMeasurement('measurementGuide.fields must be a non-empty array');
-  }
-  if (raw.fields.length > PRODUCT_LIMITS.MEASUREMENT_FIELDS_MAX) {
-    throw invalidMeasurement(
-      `measurementGuide.fields must contain at most ${PRODUCT_LIMITS.MEASUREMENT_FIELDS_MAX} fields`
-    );
-  }
-  const fields = [];
-  const fieldKeys = new Set();
-  const fieldSortOrders = new Set();
-  for (const field of raw.fields) {
-    if (!isPlainObject(field)) {
-      throw invalidMeasurement('each measurementGuide field must be an object');
-    }
-    const fieldUnknown = Object.keys(field).filter(
-      (key) => !['key', 'label', 'sortOrder'].includes(key)
-    );
-    if (fieldUnknown.length > 0) {
-      throw invalidMeasurement(
-        `measurementGuide field unknown field(s): ${fieldUnknown.join(', ')}`
-      );
-    }
-    assertMeasurementKeySafe(field.key);
-    if (fieldKeys.has(field.key)) {
-      throw invalidMeasurement(`duplicate measurement field key: "${field.key}"`);
-    }
-    fieldKeys.add(field.key);
-
-    if (typeof field.label !== 'string' || field.label.trim().length === 0) {
-      throw invalidMeasurement('each measurementGuide field needs a non-empty label');
-    }
-    const label = field.label.trim();
-    if (label.length > PRODUCT_LIMITS.MEASUREMENT_LABEL_MAX) {
-      throw invalidMeasurement(
-        `measurementGuide field label must be at most ${PRODUCT_LIMITS.MEASUREMENT_LABEL_MAX} characters`
-      );
-    }
-    if (!Number.isInteger(field.sortOrder) || field.sortOrder < 0) {
-      throw invalidMeasurement('each measurementGuide field sortOrder must be a non-negative integer');
-    }
-    if (fieldSortOrders.has(field.sortOrder)) {
-      throw invalidMeasurement('duplicate measurementGuide field sortOrder values');
-    }
-    fieldSortOrders.add(field.sortOrder);
-    fields.push({ key: field.key, label, sortOrder: field.sortOrder });
-  }
-
-  if (!Array.isArray(raw.sizes) || raw.sizes.length === 0) {
-    throw invalidMeasurement('measurementGuide.sizes must be a non-empty array');
-  }
-  if (raw.sizes.length > PRODUCT_LIMITS.MEASUREMENT_SIZES_MAX) {
-    throw invalidMeasurement(
-      `measurementGuide.sizes must contain at most ${PRODUCT_LIMITS.MEASUREMENT_SIZES_MAX} rows`
-    );
-  }
-  const sizes = [];
-  const sizeSet = new Set();
-  for (const row of raw.sizes) {
-    if (!isPlainObject(row)) {
-      throw invalidMeasurement('each measurementGuide size row must be an object');
-    }
-    const rowUnknown = Object.keys(row).filter(
-      (key) => !['size', 'measurements'].includes(key)
-    );
-    if (rowUnknown.length > 0) {
-      throw invalidMeasurement(
-        `measurementGuide size row unknown field(s): ${rowUnknown.join(', ')}`
-      );
-    }
-    if (typeof row.size !== 'string' || row.size.trim().length === 0) {
-      throw invalidMeasurement('each measurementGuide size row needs a non-empty size');
-    }
-    const size = row.size.trim();
-    if (size.length > PRODUCT_LIMITS.MEASUREMENT_SIZE_MAX) {
-      throw invalidMeasurement(
-        `measurementGuide size must be at most ${PRODUCT_LIMITS.MEASUREMENT_SIZE_MAX} characters`
-      );
-    }
-    if (sizeSet.has(size)) {
-      throw invalidMeasurement(`duplicate measurementGuide size row: "${size}"`);
-    }
-    sizeSet.add(size);
-
-    if (!isPlainObject(row.measurements)) {
-      throw invalidMeasurement(`measurementGuide size "${size}" measurements must be an object`);
-    }
-    const measurementKeys = Object.keys(row.measurements);
-    for (const key of measurementKeys) {
-      if (!fieldKeys.has(key)) {
-        throw invalidMeasurement(
-          `measurementGuide size "${size}" references undeclared field key "${key}"`
-        );
-      }
-    }
-    // Every declared field must have a numeric value for this size
-    // (measurement completeness). No missing or extra keys.
-    const measurements = {};
-    for (const field of fields) {
-      const value = row.measurements[field.key];
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw invalidMeasurement(
-          `measurementGuide size "${size}" missing a numeric value for "${field.key}"`
-        );
-      }
-      if (value <= 0 || value > PRODUCT_LIMITS.MEASUREMENT_VALUE_MAX) {
-        throw invalidMeasurement(
-          `measurementGuide size "${size}" value for "${field.key}" must be between 0 and ${PRODUCT_LIMITS.MEASUREMENT_VALUE_MAX}`
-        );
-      }
-      const rounded =
-        Math.round(value * 10 ** PRODUCT_LIMITS.MEASUREMENT_VALUE_PRECISION) /
-        10 ** PRODUCT_LIMITS.MEASUREMENT_VALUE_PRECISION;
-      measurements[field.key] = rounded;
-    }
-    sizes.push({ size, measurements });
-  }
-
-  let imageUrl = null;
-  if (raw.imageUrl !== undefined && raw.imageUrl !== null) {
-    if (typeof raw.imageUrl !== 'string' || !IMAGE_URL_PATTERN.test(raw.imageUrl.trim())) {
-      throw invalidMeasurement('measurementGuide.imageUrl must be a valid http(s) URL');
-    }
-    imageUrl = raw.imageUrl.trim();
-  }
-
-  return { unit, fields, sizes, imageUrl };
+  return { imageUrl };
 }
 
 function normalizeVariants(raw) {
   if (raw === undefined || raw === null) {
     return undefined;
   }
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw invalid('variants must be a non-empty array');
+  if (!Array.isArray(raw)) {
+    throw invalid('variants must be an array');
   }
   if (raw.length > PRODUCT_LIMITS.VARIANTS_MAX) {
     throw invalid(`variants must contain at most ${PRODUCT_LIMITS.VARIANTS_MAX} items`);
@@ -329,12 +191,14 @@ function assertNoMongoOperators(data) {
  * Validates and normalizes a Product payload.
  *
  * - `partial=true` (PATCH) makes every field optional; `create` requires
- *   `name`, `categoryId`, `sellingPrice`, and `variants`.
+ *   `name`, `categoryId`, and `sellingPrice`. `variants` is optional — a
+ *   product may be created with no variants.
  * - Rejects unknown/immutable keys, Mongo operators, and non-object bodies.
  * - Normalizes slugs through the single backend `slugify`.
  *
  * Returns `{ value, variants }` where `variants` is the raw variant array
- * (the variant service validates each entry). Throws 400 ApiError otherwise.
+ * (the variant service validates each entry), or `undefined` when omitted.
+ * Throws 400 ApiError otherwise.
  */
 function validateProductInput(body, { partial = false } = {}) {
   if (!isPlainObject(body)) {
@@ -460,7 +324,6 @@ function assertDiscountWithinPrice(discount, sellingPrice) {
 module.exports = {
   validateProductInput,
   assertDiscountWithinPrice,
-  assertMeasurementKeySafe,
   isPlainObject,
   OBJECT_ID_PATTERN,
 };

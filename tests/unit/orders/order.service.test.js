@@ -191,6 +191,33 @@ test('checkout creates a PENDING order with server-derived money, zone, and rese
   assert.deepEqual(stored.reservationReference.reservationIds.map(String), ctx.resRepo.docs.map((r) => String(r._id)));
 });
 
+test('checkout snapshots the selected size on each order line', async () => {
+  const ctx = buildContext({
+    variants: [
+      variant(V1, { attributes: { size: 'S, M, L' } }),
+      variant(V2, { attributes: { size: '52' } }),
+    ],
+  });
+  await seedCart(ctx.cartRepo, [
+    { productVariantId: V1, productId: P1, quantity: 1, selectedSize: 'M' },
+    { productVariantId: V2, productId: P2, quantity: 1 },
+  ]);
+
+  const outcome = await doCheckout(ctx);
+
+  assert.deepEqual(
+    outcome.order.items[0].variantAttributes,
+    { size: 'M' },
+    'the embedded item records the picked size, not the packed size list'
+  );
+  assert.deepEqual(
+    outcome.order.items[1].variantAttributes,
+    { size: '52' },
+    'variants without a chosen size snapshot their full attribute set'
+  );
+  assert.equal(ctx.orderRepo.docs[0].items[0].variantAttributes.size, 'M');
+});
+
 test('checkout inside-Chittagong vs outside zone derivation', async () => {
   const ctx = buildContext();
   await seedCart(ctx.cartRepo, [{ productVariantId: V1, productId: P1, quantity: 1 }]);
@@ -415,16 +442,17 @@ test('customer cancel is scoped to own orders (cross-customer → 404)', async (
   assert.equal(ctx.orderRepo.docs[0].status, ORDER_STATUSES.PENDING, 'status untouched by a cross-customer attempt');
 });
 
-test('customer cancel is only allowed inside the cancellable window (PENDING/CONFIRMED)', async () => {
+test('customer cancel is allowed throughout the pre-delivery lifecycle (PROCESSING/SHIPPED)', async () => {
   const ctx = buildContext();
   await seedCart(ctx.cartRepo, [{ productVariantId: V1, productId: P1, quantity: 1 }]);
   const { order } = await doCheckout(ctx);
+  const staffId = '507f1f77bcf86cd799439099';
 
   await ctx.orderService.performTransition({
     orderId: order.id,
     fromStatus: ORDER_STATUSES.PENDING,
     toStatus: ORDER_STATUSES.CONFIRMED,
-    performedBy: '507f1f77bcf86cd799439099',
+    performedBy: staffId,
     note: null,
     notAllowedError: ctx.orderService.confirmationNotAllowed(),
   });
@@ -432,19 +460,26 @@ test('customer cancel is only allowed inside the cancellable window (PENDING/CON
     orderId: order.id,
     fromStatus: ORDER_STATUSES.CONFIRMED,
     toStatus: ORDER_STATUSES.PROCESSING,
-    performedBy: '507f1f77bcf86cd799439099',
+    performedBy: staffId,
     note: null,
     notAllowedError: ctx.orderService.processingNotAllowed(),
   });
+  await ctx.orderService.performTransition({
+    orderId: order.id,
+    fromStatus: ORDER_STATUSES.PROCESSING,
+    toStatus: ORDER_STATUSES.SHIPPED,
+    performedBy: staffId,
+    note: null,
+    notAllowedError: ctx.orderService.shippingNotAllowed(),
+  });
 
-  await assert.rejects(
-    ctx.orderService.cancelCustomerOrder({
-      customerId: CUSTOMER_ID,
-      orderId: order.id,
-      performedBy: CUSTOMER_ID,
-    }),
-    (err) => err.statusCode === 409 && err.code === ERROR_CODES.ORDER_CANCELLATION_NOT_ALLOWED
-  );
+  const cancelled = await ctx.orderService.cancelCustomerOrder({
+    customerId: CUSTOMER_ID,
+    orderId: order.id,
+    performedBy: CUSTOMER_ID,
+  });
+  assert.equal(cancelled.status, ORDER_STATUSES.CANCELLED);
+  assert.equal(ctx.orderRepo.docs[0].status, ORDER_STATUSES.CANCELLED);
 });
 
 test('customer order detail and history are strictly customer-scoped', async () => {

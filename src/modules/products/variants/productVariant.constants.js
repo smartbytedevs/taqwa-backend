@@ -35,8 +35,24 @@ const VARIANT_MESSAGES = Object.freeze({
     'Only administrators can set or view purchase price information',
 });
 
+/**
+ * Auto-generated SKU rules. When the client omits `sku` (the normal product
+ * form manages sizes, not SKUs), the variant service derives one from the
+ * product slug + attribute values and guarantees uniqueness against the
+ * global SKU index.
+ */
+const SKU_GENERATION = Object.freeze({
+  // Reserve room for a `-<n>` collision suffix within PRODUCT_LIMITS.SKU_MAX.
+  BASE_MAX: PRODUCT_LIMITS.SKU_MAX - 4,
+  // Per-attribute fragment length in the generated SKU.
+  VALUE_MAX: 20,
+  // Upper bound on collision-suffix attempts before failing loudly.
+  MAX_ATTEMPTS: 100,
+});
+
 module.exports = {
   VARIANT_FIELDS,
   VARIANT_MESSAGES,
+  SKU_GENERATION,
   PRODUCT_LIMITS,
 };

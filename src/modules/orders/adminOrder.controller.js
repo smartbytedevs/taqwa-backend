@@ -66,7 +66,67 @@ function createAdminOrderController({ adminOrderService }) {
       });
       res.status(200).json({
         success: true,
-        message: ORDER_MESSAGES.ORDER_PROCESSING,
+        message: ORDER_MESSAGES.ORDER_PROCESSED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/ship — ADMIN/STAFF.
+    shipOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.shipOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_SHIPPED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/deliver — ADMIN/STAFF.
+    deliverOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.deliverOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_DELIVERED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/complete — ADMIN/STAFF.
+    completeOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.completeOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_COMPLETED,
+        data: { order },
+      });
+    },
+
+    // POST /api/v1/admin/orders/:id/return — ADMIN/STAFF.
+    returnOrder: async (req, res) => {
+      const { value } = validateTransitionInput(req.body);
+      const order = await adminOrderService.returnOrder({
+        orderId: req.params.id,
+        performedBy: performedBy(req),
+        note: value.note,
+      });
+      res.status(200).json({
+        success: true,
+        message: ORDER_MESSAGES.ORDER_RETURNED,
         data: { order },
       });
     },

@@ -40,12 +40,16 @@ const REACHABLE_PAYMENT_STATUSES = Object.freeze([
 ]);
 
 /**
- * Payment-method types. `MANUAL` is reachable in Phase 08 (bank-transfer style
- * instructions in metadata); future types (mobile wallets, etc.) are reserved
- * and unreachable.
+ * Payment-method types. `MANUAL` covers off-platform transfer methods (bKash,
+ * bank transfer — order enum `BKASH` / `BANK_TRANSFER`, plus legacy `MANUAL`
+ * orders) that are captured via an admin-configured `PaymentMethod` document
+ * and a customer-submitted proof. `CARD` represents an online/card gateway
+ * payment: it carries no manual transfer metadata and gateway integration is
+ * reserved for a future phase.
  */
 const PAYMENT_METHOD_TYPES = Object.freeze({
   MANUAL: 'MANUAL',
+  CARD: 'CARD',
 });
 
 const PAYMENT_METHOD_TYPE_VALUES = Object.freeze(Object.values(PAYMENT_METHOD_TYPES));
@@ -102,6 +106,12 @@ const PAYMENT_METHOD_INPUT_FIELDS = Object.freeze([
   'sortOrder',
 ]);
 
+/**
+ * Whitelist of every client-writable payment-method metadata field. BANK_TRANSFER
+ * uses the full bank set; BKASH uses `accountName`, `accountNumber` (the mobile
+ * number) and `instructions`; both are represented by the same generic fields.
+ * CARD accepts NO manual metadata.
+ */
 const PAYMENT_METHOD_METADATA_FIELDS = Object.freeze([
   'accountName',
   'accountNumber',
@@ -111,11 +121,21 @@ const PAYMENT_METHOD_METADATA_FIELDS = Object.freeze([
   'instructions',
 ]);
 
+/**
+ * Per-type metadata allowlists. The MANUAL type keeps the full legacy field set
+ * (backward compatible with pre-split methods); the CARD type accepts none.
+ */
+const PAYMENT_METHOD_METADATA_FIELDS_BY_TYPE = Object.freeze({
+  [PAYMENT_METHOD_TYPES.MANUAL]: PAYMENT_METHOD_METADATA_FIELDS,
+  [PAYMENT_METHOD_TYPES.CARD]: Object.freeze([]),
+});
+
 const PAYMENT_MESSAGES = Object.freeze({
   PAYMENT_METHODS_FETCHED: 'Payment methods retrieved successfully',
   PAYMENT_METHOD_CREATED: 'Payment method created successfully',
   PAYMENT_METHOD_UPDATED: 'Payment method updated successfully',
   PAYMENT_METHOD_NOT_FOUND: 'Payment method not found',
+  PAYMENT_METHOD_NOT_MANUAL: 'This payment method does not accept a manual payment proof',
   INVALID_PAYMENT_METHOD: 'Invalid payment method data',
   PAYMENT_SUBMITTED: 'Payment submitted for review',
   PAYMENT_FETCHED: 'Payment retrieved successfully',
@@ -149,5 +169,6 @@ module.exports = {
   PAYMENT_SUBMIT_FIELDS,
   PAYMENT_METHOD_INPUT_FIELDS,
   PAYMENT_METHOD_METADATA_FIELDS,
+  PAYMENT_METHOD_METADATA_FIELDS_BY_TYPE,
   PAYMENT_MESSAGES,
 };

@@ -148,6 +148,21 @@ test('createRefundInTransaction: MANUAL order links the verified payment', async
   });
 });
 
+test('createRefundInTransaction: BKASH/BANK_TRANSFER orders are manual and link the verified payment', async () => {
+  for (const method of [PAYMENT_METHODS.BKASH, PAYMENT_METHODS.BANK_TRANSFER]) {
+    const verified = { _id: PAYMENT_ID, orderId: ORDER_ID, status: PAYMENT_STATUSES.VERIFIED };
+    const { service } = createHarness({ payments: [verified] });
+    const refund = await service.createRefundInTransaction({
+      return: makeReturn([{ unitPriceMinorUnits: 100000, discountMinorUnits: 0, quantity: 1 }]),
+      order: makeOrder({ paymentMethod: method }),
+      performedBy: STAFF,
+      session: { id: 's1' },
+    });
+    assert.equal(refund.paymentMethod, PAYMENT_METHODS.MANUAL, `${method}: refund is manual, not COD`);
+    assert.equal(refund.paymentId, PAYMENT_ID, `${method}: verified payment is linked`);
+  }
+});
+
 test('createRefundInTransaction: MANUAL order without a verified payment keeps paymentId null', async () => {
   const { service } = createHarness();
   const refund = await service.createRefundInTransaction({

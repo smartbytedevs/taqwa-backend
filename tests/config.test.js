@@ -14,7 +14,55 @@ const ENV_KEYS = [
   'BETTER_AUTH_AUDIENCE',
   'BETTER_AUTH_ALGORITHMS',
   'BETTER_AUTH_CLOCK_TOLERANCE_SECONDS',
+  'COURIER_PROVIDER',
+  'PATHAO_BASE_URL',
+  'PATHAO_CLIENT_ID',
+  'PATHAO_CLIENT_SECRET',
+  'PATHAO_USERNAME',
+  'PATHAO_PASSWORD',
+  'PATHAO_STORE_ID',
+  'ADMIN_EMAIL',
+  'ADMIN_DASHBOARD_BASE_URL',
+  'STORE_URL',
+  'EMAIL_PROVIDER',
+  'CORS_ORIGINS',
 ];
+
+// Pathao's publicly published sandbox demo credentials (also embedded in
+// src/config/index.js). They are NOT secrets; they are used only to verify the
+// production guard that rejects them.
+const SANDBOX_DEMO_CREDENTIALS = {
+  PATHAO_CLIENT_ID: '7N1aMJQbWm',
+  PATHAO_CLIENT_SECRET: 'wRcaibZkUdSNz2EI9ZyuXLlNrnAv0TdPUPXMnD39',
+  PATHAO_USERNAME: 'test@pathao.com',
+  PATHAO_PASSWORD: 'lovePathao',
+  PATHAO_STORE_ID: '56088',
+};
+
+// A production environment that satisfies the non-Pathao requirements so that
+// only Pathao-related validation decides the outcome.
+function productionBaseEnv(extra = {}) {
+  return {
+    NODE_ENV: 'production',
+    MONGODB_URI: 'mongodb://host:27017/taqwa',
+    BETTER_AUTH_JWKS_URL: 'https://auth.example.com/jwks',
+    PATHAO_BASE_URL: '',
+    ...extra,
+  };
+}
+
+// Placeholder (non-demo, non-empty) merchant credentials used to prove real
+// values are accepted. Never a real secret.
+function realPathaoCreds(overrides = {}) {
+  return {
+    PATHAO_CLIENT_ID: 'merchant-client-id',
+    PATHAO_CLIENT_SECRET: 'merchant-client-secret',
+    PATHAO_USERNAME: 'merchant@example.com',
+    PATHAO_PASSWORD: 'merchant-password',
+    PATHAO_STORE_ID: '12345',
+    ...overrides,
+  };
+}
 
 /**
  * Reloads the config module with a controlled environment, then restores the
@@ -27,6 +75,14 @@ function loadConfig(env) {
     saved[key] = process.env[key];
   }
   Object.assign(process.env, env);
+  // Pre-seed every tracked key not explicitly provided by the test so the
+  // config module's own .env loader can never leak a developer's local values
+  // (e.g. ADMIN_EMAIL) into a hermetic test environment.
+  for (const key of ENV_KEYS) {
+    if (!(key in env)) {
+      process.env[key] = '';
+    }
+  }
   delete require.cache[CONFIG_PATH];
   try {
     return require('../src/config/index.js');
@@ -116,4 +172,206 @@ test('config throws in production when BETTER_AUTH_JWKS_URL is missing', () => {
       }),
     /BETTER_AUTH_JWKS_URL/
   );
+});
+
+test('config selects the Pathao sandbox base URL in development', () => {
+  const config = loadConfig({ NODE_ENV: 'development', PATHAO_BASE_URL: '' });
+  assert.equal(config.pathao.baseUrl, 'https://courier-api-sandbox.pathao.com');
+  assert.equal(config.pathao.mode, 'sandbox');
+});
+
+test('config selects the Pathao production base URL when NODE_ENV=production', () => {
+  const config = loadConfig(productionBaseEnv());
+  assert.equal(config.pathao.baseUrl, 'https://api-hermes.pathao.com');
+  assert.equal(config.pathao.mode, 'production');
+});
+
+test('config honors an explicit PATHAO_BASE_URL override in production', () => {
+  const config = loadConfig(
+    productionBaseEnv({ PATHAO_BASE_URL: 'https://custom.pathao.example.com' })
+  );
+  assert.equal(config.pathao.baseUrl, 'https://custom.pathao.example.com');
+  assert.equal(config.pathao.mode, 'production');
+});
+
+test('config throws in production when a required PATHAO value is missing', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ COURIER_PROVIDER: 'pathao', ...realPathaoCreds({ PATHAO_CLIENT_ID: '' }) })
+      ),
+    /PATHAO_CLIENT_ID/
+  );
+});
+
+test('config accepts real (non-demo) Pathao credentials in production', () => {
+  const config = loadConfig(
+    productionBaseEnv({ COURIER_PROVIDER: 'pathao', ...realPathaoCreds() })
+  );
+  assert.equal(config.courier.provider, 'pathao');
+  assert.equal(config.pathao.baseUrl, 'https://api-hermes.pathao.com');
+  assert.equal(config.pathao.mode, 'production');
+});
+
+test('config throws in production when sandbox demo credentials are used with the pathao provider', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ COURIER_PROVIDER: 'pathao', ...SANDBOX_DEMO_CREDENTIALS })
+      ),
+    /sandbox demo credentials/i
+  );
+});
+
+test('config throws in production when PATHAO_BASE_URL points at the sandbox', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({
+          COURIER_PROVIDER: 'pathao',
+          ...realPathaoCreds(),
+          PATHAO_BASE_URL: 'https://courier-api-sandbox.pathao.com',
+        })
+      ),
+    /sandbox in production/i
+  );
+});
+
+test('config warns but does not throw in development when PATHAO values are missing', () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
+  try {
+    const config = loadConfig({
+      NODE_ENV: 'development',
+      COURIER_PROVIDER: 'pathao',
+      PATHAO_CLIENT_ID: '',
+      PATHAO_CLIENT_SECRET: '',
+      PATHAO_USERNAME: '',
+      PATHAO_PASSWORD: '',
+      PATHAO_STORE_ID: '',
+    });
+    assert.equal(config.pathao.clientId, '');
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.ok(
+    warnings.some((msg) => msg.includes('PATHAO_CLIENT_ID')),
+    'a clear warning mentioning PATHAO_CLIENT_ID is emitted'
+  );
+});
+
+test('config warns (not throws) about demo credentials while the mock provider is active in production', () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
+  try {
+    const config = loadConfig(
+      productionBaseEnv({ COURIER_PROVIDER: 'mock', ...SANDBOX_DEMO_CREDENTIALS })
+    );
+    assert.equal(config.courier.provider, 'mock');
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.ok(
+    warnings.some((msg) => msg.includes('Sandbox demo Pathao credentials')),
+    'a clear warning about sandbox demo credentials is emitted'
+  );
+});
+
+test('config defaults the admin email recipient to empty and the dashboard base URL to localhost', () => {
+  const config = loadConfig({ NODE_ENV: 'test' });
+  assert.equal(config.admin.email, '');
+  assert.equal(config.admin.dashboardBaseUrl, 'http://localhost:3000');
+});
+
+test('config reads ADMIN_EMAIL and ADMIN_DASHBOARD_BASE_URL from the environment', () => {
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    ADMIN_EMAIL: 'orders@taqwa.test',
+    ADMIN_DASHBOARD_BASE_URL: 'https://admin.taqwa.com/',
+  });
+  assert.equal(config.admin.email, 'orders@taqwa.test');
+  assert.equal(config.admin.dashboardBaseUrl, 'https://admin.taqwa.com');
+});
+
+test('config strips trailing slashes from the admin dashboard base URL', () => {
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    ADMIN_DASHBOARD_BASE_URL: 'https://admin.taqwa.com///',
+  });
+  assert.equal(config.admin.dashboardBaseUrl, 'https://admin.taqwa.com');
+});
+
+test('config defaults the storefront base URL to localhost', () => {
+  const config = loadConfig({ NODE_ENV: 'test' });
+  assert.equal(config.storefront.baseUrl, 'http://localhost:3000');
+});
+
+test('config reads STORE_URL and strips trailing slashes', () => {
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    STORE_URL: 'https://taqwactg.com/',
+  });
+  assert.equal(config.storefront.baseUrl, 'https://taqwactg.com');
+});
+
+test('config warns (not throws) when SMTP is active but ADMIN_EMAIL is missing', () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
+  try {
+    const config = loadConfig({
+      NODE_ENV: 'development',
+      EMAIL_PROVIDER: 'smtp',
+      EMAIL_HOST: 'smtp.example.com',
+      EMAIL_FROM: 'noreply@example.com',
+      ADMIN_EMAIL: '',
+    });
+    assert.equal(config.admin.email, '');
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.ok(
+    warnings.some((msg) => msg.includes('ADMIN_EMAIL')),
+    'a clear warning mentioning ADMIN_EMAIL is emitted'
+  );
+});
+
+test('config does not warn about a missing ADMIN_EMAIL when one is set', () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
+  try {
+    const config = loadConfig({
+      NODE_ENV: 'development',
+      EMAIL_PROVIDER: 'smtp',
+      EMAIL_HOST: 'smtp.example.com',
+      EMAIL_FROM: 'noreply@example.com',
+      ADMIN_EMAIL: 'orders@taqwa.test',
+    });
+    assert.equal(config.admin.email, 'orders@taqwa.test');
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.ok(
+    !warnings.some((msg) => msg.includes('ADMIN_EMAIL')),
+    'no ADMIN_EMAIL warning is emitted when the variable is set'
+  );
+});
+
+test('config defaults the CORS allowlist to empty', () => {
+  const config = loadConfig({ NODE_ENV: 'test' });
+  assert.deepEqual(config.cors.origins, []);
+});
+
+test('config parses the comma-separated CORS allowlist and trims entries', () => {
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    CORS_ORIGINS: ' https://taqwactg.com , https://admin.taqwactg.com ',
+  });
+  assert.deepEqual(config.cors.origins, [
+    'https://taqwactg.com',
+    'https://admin.taqwactg.com',
+  ]);
 });

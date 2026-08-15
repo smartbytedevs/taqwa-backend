@@ -17,6 +17,9 @@ function createInventoryMovementRepository(model) {
     findManyByProductVariant: (productVariantId, options = {}) =>
       base.findMany({ productVariantId }, options),
 
+    findManyByProduct: (productId, options = {}) =>
+      base.findMany({ productId }, options),
+
     findManyByInventory: (inventoryId, options = {}) =>
       base.findMany({ inventoryId }, options),
   };

@@ -172,16 +172,15 @@ in API responses.
 | `discount` | `Subdoc` | No | `{ type: 'percentage'\|'fixed', value }`. Percentage 1–99; fixed cannot exceed selling price. Never stored as an effective price — effective price is computed centrally in the serializer. |
 | `featured` / `newArrival` / `bestDeal` | `Boolean` | Yes (default `false`) | Catalog flags, public-list filterable. |
 | `isActive` | `Boolean` | Yes (default `true`) | Soft deactivation. Public reads expose ACTIVE products only. |
-| `measurementGuide` | `Subdoc` | No | `{ unit, fields[], sizes[] }` — size rows must match variant `attributes.size`; see business rules. |
+| `measurementGuide` | `Subdoc` | No | `{ imageUrl }` — image-only guide (image uploaded through the media system). Legacy `{ unit, fields[], sizes[] }` structured data is tolerated on existing records. |
 | `createdAt` / `updatedAt` | `Date` | — | Via `timestamps: true`. |
 
 `measurementGuide` shape:
 
 | Field | Type | Notes |
 | ----- | ---- | ----- |
-| `unit` | `String` | e.g. `inch` / `cm` / `size` — display unit for the guide. |
-| `fields` | `Array` | Measurement definitions: `{ key, label, sortOrder }`; `key` matches `/^[a-zA-Z][a-zA-Z0-9]{0,59}$/`; `sortOrder` integer 0–999; max 20 fields. |
-| `sizes` | `Array` | Size rows: `{ size, measurements }`; each `size` must equal a variant `attributes.size`; every row must supply every declared field; max 100 rows. |
+| `imageUrl` | `String` | Optional http(s) URL of the uploaded guide image (max 500 chars). |
+| `unit` / `fields` / `sizes` | (legacy) | Structured measurement-table data from older records — never written for new products; tolerated when present. |
 
 Indexes:
 

@@ -374,6 +374,7 @@ payments
 courier
 returns
 refunds
+reviews
 expenses
 analytics
 notifications
@@ -399,7 +400,10 @@ ADMIN approve/reject/cancel/complete, and refund process/void) landed in
 Phase 10 (ADR-0018); the `notifications` module (Notification audit records,
 NotificationService orchestration, event-type template registry) and the `email`
 integration (EmailProvider abstraction: in-memory mock + dependency-free SMTP
-client, ADR-0004/ADR-0019) landed in Phase 11. The remaining business
+client, ADR-0004/ADR-0019) landed in Phase 11; the `reviews` module (public
+`APPROVED`-only product reviews with a read-time rating summary, CUSTOMER
+submission that always creates `PENDING` reviews, and ADMIN-only atomic
+approve/reject moderation) landed in Phase 12. The remaining business
 modules (customers, expenses, analytics, auditLogs, settings) are not
 implemented yet.
 
@@ -575,7 +579,10 @@ provider-agnostic EmailProvider abstraction with in-memory mock and
 dependency-free SMTP providers, NotificationService orchestration, durable
 Notification audit records with a `QUEUED → SENT | FAILED | SKIPPED` machine,
 within-window deduplication, and wired order/payment events — Phase 11,
-ADR-0019) are implemented. The following business domains are intentionally NOT implemented
+ADR-0019) are implemented. Product Reviews (public `APPROVED`-only reads with a
+read-time rating summary, CUSTOMER submission always creating `PENDING`
+reviews, and ADMIN-only atomic approve/reject moderation with terminal
+outcomes — Phase 12) are implemented. The following business domains are intentionally NOT implemented
 and belong to later phases: **online payment gateways / webhooks / automatic
 verification** (payment is deliberately manual-proof + COD only — the payment
 state machine has no gateway or webhook surface), **order-level return

@@ -36,8 +36,9 @@ to be answered so later phases do not rewrite the catalog:
 - **Soft-deactivate vs. delete.** Future orders will snapshot variant identity;
   physical deletes would orphan them.
 - **Measurement guides.** The storefront shows per-product measurement tables
-  (e.g., abaya lengths) sized by the same sizes as the variants. There must be
-  one structured representation and it must stay consistent with variants.
+  (e.g., abaya lengths). Measurement guides are now **image-only** (`{ imageUrl
+  }`, image uploaded through the media system); the earlier structured table
+  format is tolerated on existing records.
 - **Uploads.** Products need images but Cloudinary is still a planned,
   unbuilt integration.
 
@@ -79,9 +80,10 @@ guides. No inventory, orders, payments, cart, or Cloudinary in this phase.
 
 ### Variants: atomic create, immutable SKU, canonical attributes
 
-- A product requires **at least one variant** on create; product + initial
-  variants commit in **one MongoDB transaction** (`withTransaction` from
-  `src/config/database.js`, session passed through every repository call).
+- Variants are **optional** on create (`variants: []` or omitted); when
+  provided, the product + initial variants commit in **one MongoDB transaction**
+  (`withTransaction` from `src/config/database.js`, session passed through every
+  repository call).
   PATCH variant replacement is also transactional.
 - `sku` is trimmed + uppercased, **globally unique**, and **immutable after
   creation** — a PATCH attempting a SKU change is rejected with `400
@@ -97,14 +99,16 @@ guides. No inventory, orders, payments, cart, or Cloudinary in this phase.
   the **full replacement spec**: entries with `id` update, entries without
   `id` create, unreferenced existing variants are deactivated.
 
-### Measurement guides: structured and size-consistent
+### Measurement guides: image-only, legacy-tolerant
 
-- `measurementGuide = { unit, fields[], sizes[] }`. `fields[].key` matches
-  `/^[a-zA-Z][a-zA-Z0-9]{0,59}$/`; up to 20 fields, up to 100 size rows.
-- **Size consistency:** every `sizes[].size` must equal some variant's
-  `attributes.size`, and every sized variant's size must have a row. Every size
-  row must supply every declared field. Non-sized variants cannot use a guide.
-  Violations → `400 INVALID_MEASUREMENT_GUIDE`.
+- `measurementGuide = { imageUrl }` — an optional http(s) URL of the guide
+  image, uploaded separately through the media system and stored with the
+  product. Omitted/null guide means no guide.
+- Legacy structured guides (`{ unit, fields[], sizes[] }`) are tolerated on
+  **existing records only**: serialization preserves them, and the old
+  size-consistency rule (`every sizes[].size` must equal a variant's
+  `attributes.size`) still applies to those records. New writes accept only
+  `imageUrl`; legacy fields → `400 INVALID_MEASUREMENT_GUIDE`.
 
 ### Access control
 

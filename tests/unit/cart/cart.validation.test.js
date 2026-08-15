@@ -70,3 +70,49 @@ test('assertObjectId enforces the 24-hex shape', () => {
   assert.equal(assertObjectId('507f1f77bcf86cd799439011', 'id'), '507f1f77bcf86cd799439011');
   assert.throws(() => assertObjectId('nope', 'id'), (err) => err.code === ERROR_CODES.INVALID_CART_ITEM);
 });
+
+test('selectedSize is optional, trimmed, and capped at the max length', () => {
+  const none = validateAddItemInput({
+    productVariantId: '507f1f77bcf86cd799439011',
+    quantity: 1,
+  });
+  assert.equal(none.value.selectedSize, null, 'omitted selectedSize is normalized to null');
+
+  const explicit = validateAddItemInput({
+    productVariantId: '507f1f77bcf86cd799439011',
+    quantity: 1,
+    selectedSize: null,
+  });
+  assert.equal(explicit.value.selectedSize, null);
+
+  const sized = validateAddItemInput({
+    productVariantId: '507f1f77bcf86cd799439011',
+    quantity: 1,
+    selectedSize: '  S  ',
+  });
+  assert.equal(sized.value.selectedSize, 'S', 'selectedSize is trimmed');
+});
+
+test('invalid selectedSize values are rejected', () => {
+  for (const selectedSize of [42, true, {}, [], '']) {
+    assert.throws(
+      () =>
+        validateAddItemInput({
+          productVariantId: '507f1f77bcf86cd799439011',
+          quantity: 1,
+          selectedSize,
+        }),
+      (err) => err.code === ERROR_CODES.INVALID_CART_ITEM,
+      `selectedSize=${JSON.stringify(selectedSize)} must be rejected`
+    );
+  }
+  assert.throws(
+    () =>
+      validateAddItemInput({
+        productVariantId: '507f1f77bcf86cd799439011',
+        quantity: 1,
+        selectedSize: 'x'.repeat(CART_LIMITS.SELECTED_SIZE_MAX + 1),
+      }),
+    (err) => err.code === ERROR_CODES.INVALID_CART_ITEM
+  );
+});

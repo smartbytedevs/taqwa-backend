@@ -59,13 +59,26 @@ test('create requires name, categoryId, and sellingPrice', () => {
   ]) {
     assertInvalid(() => validateProductInput(partial));
   }
-  // `variants` is required by the SERVICE (VARIANTS_REQUIRED), not the validator.
   const { variants } = validateProductInput({ name: 'X', categoryId: CATEGORY_ID, sellingPrice: 1000 });
-  assert.equal(variants, undefined);
+  assert.equal(variants, undefined, 'variants is optional');
 });
 
-test('rejects an empty variants array and more than the maximum', () => {
-  assertInvalid(() => validateProductInput(validInput({ variants: [] })));
+test('variants are optional: omitted, null, or empty array all validate', () => {
+  const omitted = validateProductInput({ name: 'X', categoryId: CATEGORY_ID, sellingPrice: 1000 });
+  assert.equal(omitted.variants, undefined);
+
+  const nullVariants = validateProductInput(
+    validInput({ variants: null })
+  );
+  assert.equal(nullVariants.variants, undefined);
+
+  const empty = validateProductInput(validInput({ variants: [] }));
+  assert.deepEqual(empty.variants, [], 'empty array is allowed and preserved');
+});
+
+test('variants rejects a non-array value and more than the maximum', () => {
+  assertInvalid(() => validateProductInput(validInput({ variants: 'nope' })));
+  assertInvalid(() => validateProductInput(validInput({ variants: { sku: 'X' } })));
   const tooMany = validInput({
     variants: Array.from({ length: 51 }, (_, i) => ({ sku: `SKU-${i}` })),
   });
@@ -111,161 +124,73 @@ test('flags and isActive must be booleans', () => {
   assertInvalid(() => validateProductInput(validInput({ isActive: 'false' })));
 });
 
-test('measurement guide rejects an invalid unit', () => {
+test('measurement guide with an image only validates and normalizes', () => {
+  const { value } = validateProductInput(
+    validInput({ measurementGuide: { imageUrl: 'https://cdn.example.com/guide.jpg' } })
+  );
+  assert.deepEqual(value.measurementGuide, { imageUrl: 'https://cdn.example.com/guide.jpg' });
+});
+
+test('measurement guide is optional; empty object or null means no guide', () => {
+  const omitted = validateProductInput(validInput());
+  assert.equal(omitted.value.measurementGuide, undefined, 'omitted guide is not set');
+
+  const empty = validateProductInput(validInput({ measurementGuide: {} }));
+  assert.equal(empty.value.measurementGuide, null, 'empty guide object means no guide');
+
+  const nullGuide = validateProductInput(validInput({ measurementGuide: null }));
+  assert.equal(nullGuide.value.measurementGuide, null);
+});
+
+test('measurement guide rejects non-object values and invalid image URLs', () => {
   assertInvalid(
-    () => validateProductInput(validInput({ measurementGuide: { unit: 'm', fields: [], sizes: [] } })),
+    () => validateProductInput(validInput({ measurementGuide: 'nope' })),
+    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
+  );
+  assertInvalid(
+    () => validateProductInput(validInput({ measurementGuide: [] })),
+    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
+  );
+  assertInvalid(
+    () => validateProductInput(validInput({ measurementGuide: { imageUrl: 'not-a-url' } })),
+    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
+  );
+  assertInvalid(
+    () =>
+      validateProductInput(
+        validInput({
+          measurementGuide: { imageUrl: `https://example.com/${'a'.repeat(500)}` },
+        })
+      ),
     ERROR_CODES.INVALID_MEASUREMENT_GUIDE
   );
 });
 
-test('measurement guide normalizes unit to lower case and requires fields + sizes', () => {
-  const { value } = validateProductInput(
-    validInput({
-      measurementGuide: {
-        unit: 'INCH',
-        fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-        sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
-      },
-    })
-  );
-  assert.equal(value.measurementGuide.unit, 'inch');
-  assert.equal(value.measurementGuide.fields.length, 1);
-  assert.equal(value.measurementGuide.sizes.length, 1);
-});
-
-test('measurement guide rejects duplicate field keys and duplicate sortOrders', () => {
+test('measurement guide rejects legacy structured fields (unit/fields/sizes)', () => {
   assertInvalid(
     () =>
       validateProductInput(
         validInput({
           measurementGuide: {
             unit: 'inch',
-            fields: [
-              { key: 'abayaLength', label: 'Length', sortOrder: 0 },
-              { key: 'abayaLength', label: 'Length 2', sortOrder: 1 },
-            ],
+            fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
             sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
           },
         })
       ),
     ERROR_CODES.INVALID_MEASUREMENT_GUIDE
   );
-
+  assertInvalid(
+    () => validateProductInput(validInput({ measurementGuide: { unit: 'inch' } })),
+    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
+  );
   assertInvalid(
     () =>
       validateProductInput(
-        validInput({
-          measurementGuide: {
-            unit: 'inch',
-            fields: [
-              { key: 'abayaLength', label: 'Length', sortOrder: 0 },
-              { key: 'bust', label: 'Bust', sortOrder: 0 },
-            ],
-            sizes: [{ size: '52', measurements: { abayaLength: 50, bust: 38 } }],
-          },
-        })
+        validInput({ measurementGuide: { imageUrl: null, fields: [] } })
       ),
     ERROR_CODES.INVALID_MEASUREMENT_GUIDE
   );
-});
-
-test('measurement guide rejects unsafe field keys', () => {
-  for (const badKey of ['1abc', 'has space', 'bust?', '$where', '']) {
-    assertInvalid(
-      () =>
-        validateProductInput(
-          validInput({
-            measurementGuide: {
-              unit: 'inch',
-              fields: [{ key: badKey, label: 'Field', sortOrder: 0 }],
-              sizes: [{ size: '52', measurements: {} }],
-            },
-          })
-        ),
-      ERROR_CODES.INVALID_MEASUREMENT_GUIDE
-    );
-  }
-});
-
-test('measurement guide rejects duplicate size rows', () => {
-  assertInvalid(
-    () =>
-      validateProductInput(
-        validInput({
-          measurementGuide: {
-            unit: 'inch',
-            fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-            sizes: [
-              { size: '52', measurements: { abayaLength: 50 } },
-              { size: '52', measurements: { abayaLength: 51 } },
-            ],
-          },
-        })
-      ),
-    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
-  );
-});
-
-test('measurement guide requires every declared field for every size (completeness)', () => {
-  assertInvalid(
-    () =>
-      validateProductInput(
-        validInput({
-          measurementGuide: {
-            unit: 'inch',
-            fields: [
-              { key: 'abayaLength', label: 'Length', sortOrder: 0 },
-              { key: 'bust', label: 'Bust', sortOrder: 1 },
-            ],
-            sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
-          },
-        })
-      ),
-    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
-  );
-});
-
-test('measurement guide rejects undeclared measurement keys and bad values', () => {
-  assertInvalid(
-    () =>
-      validateProductInput(
-        validInput({
-          measurementGuide: {
-            unit: 'inch',
-            fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-            sizes: [{ size: '52', measurements: { bust: 38 } }],
-          },
-        })
-      ),
-    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
-  );
-
-  assertInvalid(
-    () =>
-      validateProductInput(
-        validInput({
-          measurementGuide: {
-            unit: 'inch',
-            fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-            sizes: [{ size: '52', measurements: { abayaLength: -1 } }],
-          },
-        })
-      ),
-    ERROR_CODES.INVALID_MEASUREMENT_GUIDE
-  );
-});
-
-test('measurement guide rounds values to the configured precision', () => {
-  const { value } = validateProductInput(
-    validInput({
-      measurementGuide: {
-        unit: 'inch',
-        fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-        sizes: [{ size: '52', measurements: { abayaLength: 50.007 } }],
-      },
-    })
-  );
-  assert.equal(value.measurementGuide.sizes[0].measurements.abayaLength, 50.01);
 });
 
 test('partial mode makes every product field optional but still rejects unknowns', () => {

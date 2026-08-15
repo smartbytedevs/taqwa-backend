@@ -5,7 +5,10 @@ const ApiError = require('../../utils/ApiError');
 const { ERROR_CODES } = require('../../constants');
 const { withTransaction } = require('../../config/database');
 const { assertObjectId } = require('./order.validation');
-const { serializeCustomerOrder } = require('./order.serializer');
+const {
+  serializeCustomerOrder,
+  serializeOrderStatus,
+} = require('./order.serializer');
 const { normalizePagination } = require('../../utils/pagination');
 const { classifyDeliveryZone } = require('./delivery');
 const { canTransition } = require('./order.state-machine');
@@ -14,9 +17,22 @@ const {
   ORDER_MESSAGES,
   DELIVERY_FEES_MINOR_UNITS,
   ORDER_LIMITS,
+  PAYMENT_METHODS,
 } = require('./order.constants');
 const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
-const { createMaybeNotify } = require('../notifications/notification.service');
+const {
+  createMaybeNotify,
+  createMaybeNotifyAdmin,
+  createMaybeNotifyAdminEmail,
+} = require('../notifications/notification.service');
+
+/**
+ * Fallback actor id for the COURIER-DRIVEN DISPATCHED transition (successful
+ * provider dispatch), where there is no signed-in user. Must be a valid
+ * 24-hex ObjectId because `performTransition` calls
+ * `assertObjectId(performedBy)`.
+ */
+const SYSTEM_ACTOR_ID = '000000000000000000000001';
 
 /**
  * Order business logic — customer surface (Phase 07, ADR-0015).
@@ -77,7 +93,20 @@ class OrderService {
     this.courierService = courierService;
     this.notificationService = notificationService;
     this.maybeNotify = createMaybeNotify(notificationService);
+    this.maybeNotifyAdmin = createMaybeNotifyAdmin(notificationService);
+    this.maybeNotifyAdminEmail = createMaybeNotifyAdminEmail(notificationService);
     this.runTransaction = runTransaction;
+
+    // Courier → order handoff (Phase 09, ADR-0017): the CourierService notifies
+    // this handler when a dispatch is CONFIRMED by the provider (submitShipment
+    // succeeded) so the order moves CONFIRMED/PROCESSING → DISPATCHED. That is
+    // the ONLY order change the courier module is allowed to make — shipment
+    // status (webhook / reconciliation / cancel) never touches the order.
+    if (courierService && typeof courierService.onOrderDispatched === 'function') {
+      courierService.onOrderDispatched(({ orderId, performedBy, note }) =>
+        this.markOrderDispatchedByCourier({ orderId, performedBy, note })
+      );
+    }
   }
 
   /**
@@ -100,24 +129,125 @@ class OrderService {
    * Sanitized notification payload for an order (Phase 11, ADR-0019). Builds a
    * SAFE subset of the order document — order templates only ever see these
    * fields, never the raw mongoose doc (no internal refs, no reservations).
+   * The order id is carried only as `entityRef` (correlation/dedup) and is
+   * never rendered as visible text.
    */
   buildOrderNotificationData(order) {
+    const totals = order.totals || {};
     return {
       entityRef: String(order._id),
+      customerEmail:
+        order.delivery &&
+        order.delivery.address &&
+        order.delivery.address.email
+          ? order.delivery.address.email
+          : null,
       order: {
         orderNumber: order.orderNumber,
         status: order.status,
         paymentMethod: order.paymentMethod,
-        grandTotalMinorUnits: order.totals ? order.totals.grandTotalMinorUnits : null,
-        deliveryFeeMinorUnits: order.totals ? order.totals.deliveryFeeMinorUnits : null,
+        createdAt: order.createdAt || null,
+        notes: order.notes || null,
+        grandTotalMinorUnits: totals.grandTotalMinorUnits || null,
+        deliveryFeeMinorUnits: totals.deliveryFeeMinorUnits || null,
+        totals: {
+          itemsSubtotalMinorUnits: totals.itemsSubtotalMinorUnits || 0,
+          totalDiscountMinorUnits: totals.totalDiscountMinorUnits || 0,
+          deliveryFeeMinorUnits: totals.deliveryFeeMinorUnits || 0,
+          grandTotalMinorUnits: totals.grandTotalMinorUnits || 0,
+        },
         items: (order.items || []).map((item) => ({
           productName: item.productName,
           quantity: item.quantity,
+          unitPriceMinorUnits: item.unitPriceMinorUnits,
           lineTotalMinorUnits: item.lineTotalMinorUnits,
+          variantAttributes: item.variantAttributes || {},
+          // Snapshot-only: orders do not capture a product image today, but the
+          // customer email renders a thumbnail whenever one is provided.
+          productImageUrl: item.productImageUrl || null,
         })),
         delivery: order.delivery ? { address: order.delivery.address } : null,
       },
     };
+  }
+
+  /**
+   * Sanitized ADMIN notification payload for a newly placed order. Only the
+   * human-readable fields the admin template needs — never Mongo ids (the
+   * order id is carried as `entityRef` for correlation/dedup only) and never
+   * the raw order document. The customer name comes from the delivery address
+   * snapshot the customer entered at checkout.
+   */
+  buildAdminOrderNotificationData(order) {
+    return {
+      entityRef: String(order._id),
+      orderNumber: order.orderNumber,
+      customerName:
+        order.delivery && order.delivery.address && order.delivery.address.fullName
+          ? order.delivery.address.fullName
+          : null,
+      itemCount: (order.items || []).reduce((sum, item) => sum + (item.quantity || 0), 0),
+      grandTotalMinorUnits: order.totals ? order.totals.grandTotalMinorUnits : null,
+      paymentMethod: order.paymentMethod,
+    };
+  }
+
+  /**
+   * Sanitized payload for the admin NEW ORDER email (Phase 11, ADR-0019). A
+   * SAFE subset of the order document — every field is derived from the
+   * customer's checkout input or server-computed totals, never from the raw
+   * mongoose doc (no internal refs, no reservations, no customer/user ids).
+   * The order id is carried only as `entityRef` (correlation/dedup + the admin
+   * dashboard deep link); it is never rendered as visible text.
+   */
+  buildAdminEmailOrderNotificationData(order) {
+    const address = order.delivery && order.delivery.address ? order.delivery.address : {};
+    const totals = order.totals || {};
+    return {
+      entityRef: String(order._id),
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt || null,
+      status: order.status,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: this.paymentStatusLabel(order.paymentMethod),
+      customerName: address.fullName || null,
+      customerPhone: address.phone || null,
+      customerEmail: address.email || null,
+      address: {
+        line1: address.line1 || null,
+        line2: address.line2 || null,
+        city: address.city || null,
+        area: address.area || null,
+        district: address.district || null,
+        postalCode: address.postalCode || null,
+        country: address.country || null,
+      },
+      notes: order.notes || null,
+      totals: {
+        itemsSubtotalMinorUnits: totals.itemsSubtotalMinorUnits || 0,
+        totalDiscountMinorUnits: totals.totalDiscountMinorUnits || 0,
+        deliveryFeeMinorUnits: totals.deliveryFeeMinorUnits || 0,
+        grandTotalMinorUnits: totals.grandTotalMinorUnits || 0,
+      },
+      items: (order.items || []).map((item) => ({
+        productName: item.productName,
+        variantAttributes: item.variantAttributes || {},
+        quantity: item.quantity,
+        unitPriceMinorUnits: item.unitPriceMinorUnits,
+        lineTotalMinorUnits: item.lineTotalMinorUnits,
+      })),
+    };
+  }
+
+  /**
+   * Human-readable payment status for the admin NEW ORDER email. COD is
+   * collected on delivery; every other method awaits the customer's manual
+   * submission + verification.
+   */
+  paymentStatusLabel(paymentMethod) {
+    return paymentMethod === PAYMENT_METHODS.COD
+      ? 'Pending — collect on delivery'
+      : 'Awaiting payment';
   }
 
   orderNotFound() {
@@ -184,11 +314,59 @@ class OrderService {
     );
   }
 
+  dispatchNotAllowed() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.DISPATCHING_NOT_ALLOWED,
+      ERROR_CODES.ORDER_INVALID_STATE
+    );
+  }
+
+  returnNotAllowed() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.RETURN_NOT_ALLOWED,
+      ERROR_CODES.ORDER_INVALID_STATE
+    );
+  }
+
+  paymentVerificationRequired() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.PAYMENT_VERIFICATION_REQUIRED,
+      ERROR_CODES.ORDER_CONFIRMATION_NOT_ALLOWED
+    );
+  }
+
   rejectionNotAllowed() {
     return new ApiError(
       409,
       ORDER_MESSAGES.REJECTION_NOT_ALLOWED,
       ERROR_CODES.ORDER_REJECTION_NOT_ALLOWED
+    );
+  }
+
+  shippingNotAllowed() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.SHIPPING_NOT_ALLOWED,
+      ERROR_CODES.ORDER_INVALID_STATE
+    );
+  }
+
+  deliveryNotAllowed() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.DELIVERY_NOT_ALLOWED,
+      ERROR_CODES.ORDER_INVALID_STATE
+    );
+  }
+
+  completionNotAllowed() {
+    return new ApiError(
+      409,
+      ORDER_MESSAGES.COMPLETION_NOT_ALLOWED,
+      ERROR_CODES.ORDER_INVALID_STATE
     );
   }
 
@@ -299,7 +477,7 @@ class OrderService {
           session
         );
         lines.push(
-          this.buildOrderItem(product, variant, item.quantity)
+          this.buildOrderItem(product, variant, item.quantity, item.selectedSize)
         );
       }
 
@@ -356,6 +534,16 @@ class OrderService {
         eventType: NOTIFICATION_EVENT_TYPES.ORDER_PLACED,
         data: this.buildOrderNotificationData(outcome.order),
       });
+      await this.maybeNotifyAdmin({
+        userId: customerId,
+        eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED,
+        data: this.buildAdminOrderNotificationData(outcome.order),
+      });
+      await this.maybeNotifyAdminEmail({
+        userId: customerId,
+        eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+        data: this.buildAdminEmailOrderNotificationData(outcome.order),
+      });
     }
 
     return {
@@ -364,15 +552,19 @@ class OrderService {
     };
   }
 
-  buildOrderItem(product, variant, quantity) {
+  buildOrderItem(product, variant, quantity, selectedSize = null) {
     const basePrice = this.variantBasePrice(variant, product);
     const unitPrice = this.effectiveSellingPrice(basePrice, product.discount);
     const discountPerUnit = Math.max(0, basePrice - unitPrice);
+    // Snapshot the size the customer actually picked. When `selectedSize` is
+    // set, the embedded item records the single chosen size (e.g. "S") instead
+    // of the variant's packed attribute value (e.g. "L, M, S").
+    const { replaceVariantSize } = require('../products/variants/variantSizes');
     return {
       productId: product._id,
       productVariantId: variant._id,
       productName: product.name,
-      variantAttributes: variant.attributes || {},
+      variantAttributes: replaceVariantSize(variant.attributes || {}, selectedSize),
       sku: variant.sku,
       quantity,
       unitPriceMinorUnits: unitPrice,
@@ -488,12 +680,31 @@ class OrderService {
   }
 
   /**
-   * Shared atomic status transition used by cancel (customer) and the admin
-   * order service. The transition is a conditional update guarded on
-   * `fromStatus`; a lost race re-reads nothing and surfaces `notAllowedError`
-   * (the caller supplies the exact code for its action).
-   * Terminal transitions (CANCELLED/REJECTED) release the order's ACTIVE
-   * reservations in the SAME transaction.
+   * Consumes every ACTIVE reservation of an order inside the caller's
+   * transaction (order DELIVERED). Idempotent per reservation — already
+   * terminal reservations are left untouched, so stock is consumed exactly once.
+   */
+  async consumeOrderReservations(order, performedBy, session) {
+    const ref = order.reservationReference;
+    if (!ref || !ref.reservationIds || ref.reservationIds.length === 0) {
+      return;
+    }
+    await this.reservationService.consumeReservationsInTransaction({
+      reservationIds: ref.reservationIds,
+      performedBy,
+      session,
+    });
+  }
+
+  /**
+   * Shared atomic status transition used by cancel (customer), the admin order
+   * service, and the courier DISPATCHED handoff. The transition is a
+   * conditional update guarded on `fromStatus`; a lost race surfaces
+   * `notAllowedError` (the caller supplies the exact code for its action).
+   * Side effects in the SAME transaction:
+   *   - CANCELLED/REJECTED/RETURNED → release the order's ACTIVE reservations.
+   *   - DELIVERED                    → consume the order's ACTIVE reservations
+   *                                    (stock physically leaves ONLINE exactly once).
    */
   async performTransition({ orderId, fromStatus, toStatus, performedBy, note, notAllowedError }) {
     assertObjectId(orderId, 'orderId');
@@ -520,16 +731,59 @@ class OrderService {
       if (!updated) {
         throw notAllowedError;
       }
-      if (toStatus === ORDER_STATUSES.CANCELLED || toStatus === ORDER_STATUSES.REJECTED) {
+      if (
+        toStatus === ORDER_STATUSES.CANCELLED ||
+        toStatus === ORDER_STATUSES.REJECTED ||
+        toStatus === ORDER_STATUSES.RETURNED
+      ) {
         await this.releaseOrderReservations(updated, performedBy, session);
+      }
+      if (toStatus === ORDER_STATUSES.DELIVERED) {
+        await this.consumeOrderReservations(updated, performedBy, session);
       }
       return updated;
     });
   }
 
   /**
-   * CANCEL (customer, own order). Only PENDING/CONFIRMED may be cancelled.
-   * Releasing reservations happens inside performTransition.
+   * COURIER-DRIVEN DISPATCHED (successful provider dispatch, Phase 09,
+   * ADR-0017). Registered as the CourierService.onOrderDispatched handler.
+   * Best-effort: moves the order CONFIRMED/PROCESSING → DISPATCHED only.
+   * Orders already DISPATCHED/SHIPPED are a no-op, and orders in any other
+   * state are left untouched so staff control is never overridden.
+   */
+  async markOrderDispatchedByCourier({ orderId, performedBy = null, note }) {
+    assertObjectId(orderId, 'orderId');
+    const order = await this.orderRepository.findById(orderId);
+    if (!order) {
+      throw this.orderNotFound();
+    }
+    if (
+      order.status === ORDER_STATUSES.DISPATCHED ||
+      order.status === ORDER_STATUSES.SHIPPED ||
+      order.status === ORDER_STATUSES.DELIVERED ||
+      order.status === ORDER_STATUSES.COMPLETED
+    ) {
+      return order;
+    }
+    if (!canTransition(order.status, ORDER_STATUSES.DISPATCHED)) {
+      return order;
+    }
+    return this.performTransition({
+      orderId,
+      fromStatus: order.status,
+      toStatus: ORDER_STATUSES.DISPATCHED,
+      performedBy: performedBy || SYSTEM_ACTOR_ID,
+      note: note || 'Order dispatched to courier',
+      notAllowedError: this.dispatchNotAllowed(),
+    });
+  }
+
+  /**
+   * CANCEL (customer, own order). Allowed from any reachable pre-delivery
+   * status (PENDING/CONFIRMED/PROCESSING/DISPATCHED/SHIPPED); DELIVERED and
+   * COMPLETED are terminal and cannot be cancelled. Releasing reservations
+   * happens inside performTransition.
    */
   async cancelCustomerOrder({ customerId, orderId, performedBy }) {
     assertObjectId(customerId, 'customerId');
@@ -539,10 +793,7 @@ class OrderService {
     if (!order) {
       throw this.orderNotFound();
     }
-    if (
-      order.status !== ORDER_STATUSES.PENDING &&
-      order.status !== ORDER_STATUSES.CONFIRMED
-    ) {
+    if (!canTransition(order.status, ORDER_STATUSES.CANCELLED)) {
       throw this.cancellationNotAllowed();
     }
 
@@ -603,6 +854,49 @@ class OrderService {
     }
     return serializeCustomerOrder(doc);
   }
+
+  /**
+   * PUBLIC order-status lookup (`GET /orders/status`). Requires the delivery
+   * phone to match the stored order, so an order is NEVER revealed by its
+   * identifier alone. A wrong phone or an unknown identifier resolves as the
+   * same 404 ORDER_NOT_FOUND — the error cannot distinguish which input was
+   * wrong, so order existence is not leaked.
+   */
+  async lookupOrderStatus({ orderId, orderNumber, phone }) {
+    if (typeof phone !== 'string' || phone.trim() === '') {
+      throw this.orderNotFound();
+    }
+    const order =
+      orderId != null
+        ? await this.orderRepository.findById(orderId)
+        : await this.orderRepository.findByOrderNumber(orderNumber);
+    if (!order) {
+      throw this.orderNotFound();
+    }
+    const storedPhone = order.delivery && order.delivery.address
+      ? order.delivery.address.phone
+      : '';
+    if (normalizePhoneForLookup(storedPhone) !== normalizePhoneForLookup(phone)) {
+      throw this.orderNotFound();
+    }
+    return serializeOrderStatus(order);
+  }
+}
+
+/**
+ * Normalizes a phone for status-lookup comparison: keeps only digits and maps
+ * an international `880` prefix to the local `0` form, so `+8801712...`,
+ * `8801712...`, and `01712...` all match the same stored number.
+ */
+function normalizePhoneForLookup(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 13 && digits.startsWith('880')) {
+    return `0${digits.slice(3)}`;
+  }
+  return digits;
 }
 
 module.exports = { OrderService };

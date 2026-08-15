@@ -23,6 +23,7 @@ before(async () => {
 });
 
 const METHOD_ID = '507f1f77bcf86cd799439301';
+const BKASH_METHOD_ID = '507f1f77bcf86cd799439303';
 const BOUNDARY = '----taqwaIntegrationBoundary';
 
 function paymentMethodDoc(overrides = {}) {
@@ -45,6 +46,20 @@ function paymentMethodDoc(overrides = {}) {
 
 function withPayments(methods = [paymentMethodDoc()]) {
   return buildApp({ users: seedUsers(), paymentMethods: methods });
+}
+
+function bkashMethodDoc(overrides = {}) {
+  return paymentMethodDoc({
+    _id: BKASH_METHOD_ID,
+    code: 'BKASH',
+    displayName: 'bKash',
+    metadata: {
+      accountName: 'Taqwa Trading',
+      accountNumber: '01712345678',
+      instructions: 'Use your order number as reference.',
+    },
+    ...overrides,
+  });
 }
 
 function pngBytes(size = 64) {
@@ -130,11 +145,10 @@ async function submitPaymentForOrder(baseUrl, token, order, overrides = {}) {
   return submitForm(`${baseUrl}/api/v1/orders/${order.id}/payment`, token, body, overrides);
 }
 
-test('payment endpoints require authentication (401)', withServer(
+test('protected payment endpoints require authentication (401)', withServer(
   () => withPayments(),
   async (baseUrl) => {
     const cases = [
-      ['GET', `${baseUrl}/api/v1/payment-methods`],
       ['GET', `${baseUrl}/api/v1/orders/507f1f77bcf86cd799439099/payment`],
       ['GET', `${baseUrl}/api/v1/admin/payments`],
       ['POST', `${baseUrl}/api/v1/admin/payments/507f1f77bcf86cd799439099/verify`],
@@ -145,6 +159,21 @@ test('payment endpoints require authentication (401)', withServer(
       assert.equal(res.status, 401, `${method} ${url}`);
       assert.equal((await res.json()).error.code, ERROR_CODES.UNAUTHORIZED);
     }
+  }
+));
+
+test('GET /api/v1/payment-methods is public and lists ACTIVE methods', withServer(
+  () => withPayments(),
+  async (baseUrl) => {
+    const anonymous = await request('GET', `${baseUrl}/api/v1/payment-methods`);
+    assert.equal(anonymous.status, 200);
+    assert.equal((await anonymous.json()).error, undefined);
+
+    const list = await request('GET', `${baseUrl}/api/v1/payment-methods`);
+    const body = await list.json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.paymentMethods.length, 1);
+    assert.equal(body.data.paymentMethods[0].code, 'BANK_TRANSFER');
   }
 ));
 
@@ -162,7 +191,7 @@ test('RBAC: customer routes reject staff/admin; staff cannot manage payment meth
 
     for (const token of [tokens.tokenStaff, tokens.tokenAdmin]) {
       const list = await request('GET', `${baseUrl}/api/v1/payment-methods`, token);
-      assert.equal(list.status, 403, 'customer-only route rejects staff/admin');
+      assert.equal(list.status, 200, 'payment-methods read is public (any role)');
     }
 
     for (const [method, url] of [
@@ -272,6 +301,55 @@ test('full flow: MANUAL checkout → submit proof → admin verify without auto-
     const customerView = (await mineAfter.json()).data.payment;
     assert.equal(customerView.status, 'VERIFIED');
     assert.equal('verifiedBy' in customerView, false, 'customer view hides reviewer id');
+  }
+));
+
+test('checkout accepts BKASH, BANK_TRANSFER and CARD and creates NO payment record', withServer(
+  () => withPayments(),
+  async (baseUrl, repos) => {
+    for (const [method, key] of [
+      ['BKASH', 'co-bkash'],
+      ['BANK_TRANSFER', 'co-bank'],
+      ['CARD', 'co-card'],
+    ]) {
+      const order = await seedOrder(baseUrl, tokens.tokenCustomer, { paymentMethod: method, key });
+      assert.equal(order.paymentMethod, method, `${method}: method is recorded on the order`);
+      assert.equal(order.status, 'PENDING');
+
+      const paymentRes = await request(
+        'GET',
+        `${baseUrl}/api/v1/orders/${order.id}/payment`,
+        tokens.tokenCustomer
+      );
+      assert.equal(paymentRes.status, 404, `${method}: no payment exists until a proof is submitted`);
+      assert.equal(
+        repos.paymentRepo.docs.length,
+        0,
+        `${method}: selecting a manual method must not auto-create a payment`
+      );
+    }
+  }
+));
+
+test('a BKASH order can submit a manual proof against the BKASH method', withServer(
+  () => withPayments([bkashMethodDoc()]),
+  async (baseUrl) => {
+    const order = await seedOrder(baseUrl, tokens.tokenCustomer, {
+      paymentMethod: 'BKASH',
+      key: 'co-bkash-proof',
+    });
+    const res = await submitPaymentForOrder(baseUrl, tokens.tokenCustomer, order, {
+      fields: {
+        paymentMethodId: BKASH_METHOD_ID,
+        submittedAmountMinorUnits: String(order.totals.grandTotalMinorUnits),
+        transactionReference: 'BKASH-REF-1',
+      },
+      idempotencyKey: 'idem-bkash',
+    });
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.data.payment.status, 'SUBMITTED');
+    assert.equal(body.data.payment.paymentMethod.code, 'BKASH');
   }
 ));
 

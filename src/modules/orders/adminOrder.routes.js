@@ -27,6 +27,8 @@ const { defaultUserService } = require('../users/user.routes');
 const { defaultOrderService } = require('./order.routes');
 const { defaultCourierService } = require('../courier/courier.routes');
 const { defaultNotificationService } = require('../notifications/notification.routes');
+const Payment = require('../payments/payment.model');
+const { createPaymentRepository } = require('../payments/payment.repository');
 const config = require('../../config');
 
 const defaultAdminOrderService = new AdminOrderService({
@@ -34,6 +36,7 @@ const defaultAdminOrderService = new AdminOrderService({
   orderService: defaultOrderService,
   courierService: defaultCourierService,
   notificationService: defaultNotificationService,
+  paymentRepository: createPaymentRepository(Payment),
   autoDispatchOnConfirm: config.courier.autoDispatchOnConfirm,
 });
 
@@ -61,6 +64,10 @@ function createAdminOrderRouter({
   router.get('/:id', staff, controller.getOrder);
   router.post('/:id/confirm', staff, controller.confirmOrder);
   router.post('/:id/process', staff, controller.processOrder);
+  router.post('/:id/ship', staff, controller.shipOrder);
+  router.post('/:id/deliver', staff, controller.deliverOrder);
+  router.post('/:id/complete', staff, controller.completeOrder);
+  router.post('/:id/return', staff, controller.returnOrder);
   router.post('/:id/reject', staff, controller.rejectOrder);
 
   return router;

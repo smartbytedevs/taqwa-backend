@@ -192,9 +192,22 @@ weights yet.
   `failNextCancelWith`) so service flows are exercised end-to-end without
   credentials.
 - `COURIER_PROVIDER=pathao` requires `PATHAO_CLIENT_ID/SECRET/USERNAME/
-  PASSWORD/STORE_ID` (fail-fast in production, warn otherwise). The client uses
-  the **public sandbox** in development (`https://courier-api-sandbox.pathao.com`)
-  and Hermes in production, with lazy OAuth2 token caching + refresh-on-401.
+  PASSWORD/STORE_ID`. In production a missing value is a hard startup error
+  (fail fast); in development it warns. The client uses the **public sandbox**
+  in development (`https://courier-api-sandbox.pathao.com`) and Hermes in
+  production (`https://api-hermes.pathao.com`), with lazy OAuth2 token caching
+  + refresh-on-401. `PATHAO_BASE_URL` overrides the derived base URL in any
+  environment.
+- Production guards (`src/config/index.js`): with `NODE_ENV=production` and
+  `COURIER_PROVIDER=pathao` the config **throws** at startup if (a) any of the
+  five credentials is missing, (b) any credential still equals Pathao's
+  publicly published sandbox demo values, or (c) `PATHAO_BASE_URL` resolves to
+  the sandbox host. While `COURIER_PROVIDER=mock`, demo credentials and a
+  sandbox base URL emit loud warnings instead (mock makes no network calls).
+- Real merchant credentials and the store ID are supplied only via deployment
+  secrets (e.g. Vercel env vars / platform secret store). They are never
+  committed to `.env` or `.env.example`; `.env.example` carries placeholders
+  and environment-selection comments only.
 - Webhooks require `PATHAO_WEBHOOK_SECRET`; until it is set, the webhook
   endpoint fails closed.
 - The Pathao request/response shapes were verified against the public sandbox
@@ -223,9 +236,10 @@ weights yet.
 
 ### Negative / costs
 
-- No live MongoDB / Pathao production in this environment: the provider HTTP
-  path and the reconciliation loop are exercised via the mock provider; real
-  behaviour must be re-verified once production credentials exist.
+- The provider HTTP path and the reconciliation loop are exercised via the
+  mock provider in this environment; real behaviour against Hermes must be
+  re-verified with real merchant credentials (token acquisition → store
+  validation → first shipment → status/cancel) before go-live.
 - `amount_to_collect` is rounded to whole taka (Pathao's constraint); sub-taka
   COD precision is lost at the provider boundary (stored locally in paisa).
 - The submit lock is per-instance only; horizontal scaling would need a

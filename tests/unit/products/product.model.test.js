@@ -176,30 +176,38 @@ test('measurement guide unit is normalized to lower case and enum-controlled', a
   });
 });
 
-test('measurement guide requires non-empty fields and sizes', async () => {
-  const noFields = new Product(
+test('measurement guide with only an image validates; empty legacy fields/sizes are tolerated', async () => {
+  const imageOnly = new Product(
     validProductData({
-      measurementGuide: { unit: 'inch', fields: [], sizes: [{ size: '52', measurements: {} }] },
+      measurementGuide: { imageUrl: 'https://cdn.example.com/guide.jpg' },
     })
   );
-  await assert.rejects(noFields.validate(), (err) => {
-    assert.ok(err.errors['measurementGuide.fields'], 'fields non-empty validator');
-    return true;
-  });
+  await imageOnly.validate();
+  assert.equal(imageOnly.measurementGuide.imageUrl, 'https://cdn.example.com/guide.jpg');
+  assert.equal(imageOnly.measurementGuide.unit, undefined, 'no unit on an image-only guide');
 
-  const noSizes = new Product(
+  const legacyEmpty = new Product(
+    validProductData({
+      measurementGuide: { unit: 'inch', fields: [], sizes: [] },
+    })
+  );
+  await legacyEmpty.validate();
+  assert.equal(legacyEmpty.measurementGuide.unit, 'inch');
+});
+
+test('legacy structured measurement guides still validate (backward compatibility)', async () => {
+  const product = new Product(
     validProductData({
       measurementGuide: {
         unit: 'inch',
         fields: [{ key: 'abayaLength', label: 'Length', sortOrder: 0 }],
-        sizes: [],
+        sizes: [{ size: '52', measurements: { abayaLength: 50 } }],
       },
     })
   );
-  await assert.rejects(noSizes.validate(), (err) => {
-    assert.ok(err.errors['measurementGuide.sizes'], 'sizes non-empty validator');
-    return true;
-  });
+  await product.validate();
+  assert.equal(product.measurementGuide.unit, 'inch');
+  assert.equal(product.measurementGuide.sizes[0].size, '52');
 });
 
 test('images enforce url, alt, and sortOrder bounds', async () => {

@@ -1,6 +1,10 @@
 'use strict';
 
 const ApiError = require('../../utils/ApiError');
+const { ERROR_CODES } = require('../../constants');
+const { normalizePagination } = require('../../utils/pagination');
+const { assertObjectId } = require('./user.validation');
+const { serializeAdminUser } = require('./user.serializer');
 const { USER_MESSAGES, DEFAULT_USER_ROLE, DEFAULT_USER_STATUS } = require('./user.constants');
 
 /**
@@ -98,6 +102,61 @@ class UserService {
       role: user.role,
       status: user.status,
     };
+  }
+
+  // ---------------------------------------------------------------------
+  // Admin surface (ADMIN-only customer list & detail)
+  // ---------------------------------------------------------------------
+
+  userNotFound() {
+    return new ApiError(404, USER_MESSAGES.USER_NOT_FOUND, ERROR_CODES.USER_NOT_FOUND);
+  }
+
+  /**
+   * ADMIN list of application users (newest first), optionally filtered by the
+   * validated `role` / `status` filters from the controller. The endpoint is
+   * named `/admin/customers`, but the surface lists every application user so
+   * an ADMIN can also locate STAFF/ADMIN accounts by role.
+   */
+  async listCustomers({ role, status, page, limit }) {
+    const filter = {};
+    if (role !== undefined && role !== null && role !== '') {
+      filter.role = role;
+    }
+    if (status !== undefined && status !== null && status !== '') {
+      filter.status = status;
+    }
+    const { page: safePage, limit: safeLimit, skip } = normalizePagination({ page, limit });
+    const [docs, total] = await Promise.all([
+      this.repository.findMany(filter, {
+        sort: { createdAt: -1 },
+        skip,
+        limit: safeLimit,
+      }),
+      this.repository.count(filter),
+    ]);
+    return {
+      customers: docs.map((doc) => serializeAdminUser(doc)),
+      pagination: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
+  /**
+   * ADMIN detail of one application user. 404 when the id is malformed or no
+   * matching user exists.
+   */
+  async getCustomer(id) {
+    assertObjectId(id, 'id');
+    const doc = await this.repository.findById(id);
+    if (!doc) {
+      throw this.userNotFound();
+    }
+    return serializeAdminUser(doc);
   }
 }
 

@@ -1,5 +1,7 @@
 'use strict';
 
+const { ORDER_STATUSES } = require('../orders/order.constants');
+
 /**
  * Courier shipment constants (Phase 09, ADR-0017).
  *
@@ -65,10 +67,15 @@ const COURIER_PROVIDER_VALUES = Object.freeze(Object.values(COURIER_PROVIDERS));
 /**
  * Order statuses a shipment may be dispatched for. Dispatch is only meaningful
  * once staff/admin have confirmed the order (stock is already committed and the
- * order is no longer customer-cancellable without courier side effects).
+ * order is no longer customer-cancellable without courier side effects). The
+ * order may be dispatched at any point after confirmation — including a
+ * re-dispatch while DISPATCHED and after it has already been shipped.
  */
 const COURIER_DISPATCHABLE_ORDER_STATUSES = Object.freeze([
-  'CONFIRMED',
+  ORDER_STATUSES.CONFIRMED,
+  ORDER_STATUSES.PROCESSING,
+  ORDER_STATUSES.DISPATCHED,
+  ORDER_STATUSES.SHIPPED,
 ]);
 
 /**

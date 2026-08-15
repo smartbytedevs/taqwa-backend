@@ -20,8 +20,8 @@ const { ERROR_CODES } = require('../constants');
  *   the caller's job (see payment validation).
  */
 
-function invalid(message) {
-  return new ApiError(400, message, ERROR_CODES.INVALID_PAYMENT);
+function invalidWithCode(message, code = ERROR_CODES.INVALID_PAYMENT) {
+  return new ApiError(400, message, code);
 }
 
 function parseBoundary(contentType) {
@@ -50,7 +50,7 @@ function parseDisposition(headerBlock) {
     .split('\r\n')
     .find((line) => /^content-disposition:/i.test(line));
   if (!dispositionLine) {
-    throw invalid('multipart part is missing a Content-Disposition header');
+    throw invalidWithCode('multipart part is missing a Content-Disposition header');
   }
   const params = {};
   const regex = /;\s*([a-zA-Z0-9_-]+)="([^"]*)"/g;
@@ -76,12 +76,17 @@ function parseContentTypeOfPart(headerBlock) {
  *
  * @param {Buffer} rawBody - the raw request body
  * @param {string} contentType - the `Content-Type` header value
- * @param {{ maxFileBytes?: number }} [options]
+ * @param {{ maxFileBytes?: number, invalidCode?: string }} [options]
  * @returns {{ fields: Object<string, string>, files: Array<{
  *   fieldName: string, originalName: string|null, contentType: string|null,
  *   buffer: Buffer }> }}
  */
-function parseMultipartFormData(rawBody, contentType, { maxFileBytes = 2 * 1024 * 1024 } = {}) {
+function parseMultipartFormData(
+  rawBody,
+  contentType,
+  { maxFileBytes = 2 * 1024 * 1024, invalidCode = ERROR_CODES.INVALID_PAYMENT } = {}
+) {
+  const invalid = (message) => invalidWithCode(message, invalidCode);
   if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
     throw invalid('multipart request body is empty');
   }

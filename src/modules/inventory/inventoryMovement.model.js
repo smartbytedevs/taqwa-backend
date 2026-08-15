@@ -21,6 +21,10 @@ function isPositiveInteger(value) {
  * SAME MongoDB transaction. Movements are never updated or deleted; a
  * correction is a NEW movement (the ledger is a full audit trail).
  *
+ * The movement subject mirrors the Inventory record: a Simple Product stores
+ * `productId` with `productVariantId: null`; a ProductVariant stores both.
+ * Either id may be null but the service always records exactly one subject.
+ *
  * `quantity` is always a POSITIVE integer magnitude. Direction is carried by
  * `fromLocation` (stock decreases) and `toLocation` (stock increases); see
  * `MOVEMENT_TYPES` in inventory.constants.js. `performedBy` is the acting
@@ -33,10 +37,26 @@ const inventoryMovementSchema = new Schema(
       ref: 'Inventory',
       required: true,
     },
+    // Simple-Product movements set `productId` with `productVariantId: null`.
+    productId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Product',
+      default: null,
+    },
+    // ProductVariant movements set `productVariantId` (with `productId`).
     productVariantId: {
       type: Schema.Types.ObjectId,
       ref: 'ProductVariant',
-      required: true,
+      default: null,
+    },
+    // The Outlet the movement belongs to (Phase 14). `null` for movements on
+    // the CENTRAL online pool; set for per-outlet movements (TRANSFER_OUT /
+    // TRANSFER_IN, outlet initializations). Identifies the physical store in
+    // the immutable audit trail without a join.
+    outletId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Outlet',
+      default: null,
     },
     type: {
       type: String,
@@ -93,6 +113,7 @@ const inventoryMovementSchema = new Schema(
 );
 
 inventoryMovementSchema.index({ productVariantId: 1, createdAt: -1 });
+inventoryMovementSchema.index({ productId: 1, createdAt: -1 });
 inventoryMovementSchema.index({ inventoryId: 1, createdAt: -1 });
 inventoryMovementSchema.index({ type: 1, createdAt: -1 });
 

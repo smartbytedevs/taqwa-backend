@@ -58,6 +58,18 @@ function createProductController({ productService } = {}) {
       });
     },
 
+    // GET /api/v1/products/:id/availability — public, ACTIVE only.
+    // Storefront-safe per-variant availability (no auth, no admin inventory
+    // data, no reservation/ledger/cost details).
+    getProductAvailability: async (req, res) => {
+      const availability = await productService.getProductAvailability(req.params.id);
+      res.status(200).json({
+        success: true,
+        message: PRODUCT_MESSAGES.AVAILABILITY_FETCHED,
+        data: availability,
+      });
+    },
+
     // POST /api/v1/products — STAFF + ADMIN. Atomic product + initial variants.
     createProduct: async (req, res) => {
       const product = await productService.createProduct(req.body, {

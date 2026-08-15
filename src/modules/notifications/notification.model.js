@@ -42,6 +42,18 @@ const notificationSchema = new Schema(
       ref: 'User',
       required: true,
     },
+    // Audit field: the actual email address the message was delivered to. For
+    // customer EMAIL notifications this is the recipient's account email (or
+    // the order's customer email for guests); for the admin NEW ORDER email it
+    // is the configured ADMIN_EMAIL. Stored so a later audit never needs to
+    // re-derive the destination.
+    recipientEmail: {
+      type: String,
+      default: null,
+      trim: true,
+      lowercase: true,
+      maxlength: 254,
+    },
     channel: {
       type: String,
       required: true,

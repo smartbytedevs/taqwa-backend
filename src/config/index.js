@@ -8,13 +8,43 @@ const path = require('node:path');
  * Uses Node's built-in loader (Node >= 20.12.0) — no dotenv dependency.
  */
 function loadEnvFile() {
-  const envPath = path.resolve(__dirname, '..', '..', '.env');
-  if (fs.existsSync(envPath)) {
-    process.loadEnvFile(envPath);
+  try {
+    const envPath = path.resolve(__dirname, '..', '..', '.env');
+    if (fs.existsSync(envPath)) {
+      process.loadEnvFile(envPath);
+    }
+  } catch (err) {
+    // Serverless runtimes (e.g. Vercel) may mount read-only filesystems and
+    // never ship a .env file; environment variables come from the platform.
+    // Never fail configuration because a local .env cannot be loaded.
+    console.warn(`[config] Could not load .env file: ${err && err.message}`);
   }
 }
 
 loadEnvFile();
+
+const PATHAO_SANDBOX_BASE_URL = 'https://courier-api-sandbox.pathao.com';
+const PATHAO_PRODUCTION_BASE_URL = 'https://api-hermes.pathao.com';
+
+// Pathao's publicly published sandbox demo credentials (documented in
+// ADR-0017). They are NOT secrets. They are embedded here ONLY so the config
+// can fail fast when a sandbox demo value accidentally reaches production.
+const PATHAO_SANDBOX_DEMO_CREDENTIALS = Object.freeze({
+  clientId: '7N1aMJQbWm',
+  clientSecret: 'wRcaibZkUdSNz2EI9ZyuXLlNrnAv0TdPUPXMnD39',
+  username: 'test@pathao.com',
+  password: 'lovePathao',
+  storeId: '56088',
+});
+
+const NODE_ENV = process.env.NODE_ENV || 'development';
+
+// Pathao environment selection. Production always defaults to Hermes unless
+// PATHAO_BASE_URL is intentionally provided; every other environment uses the
+// public sandbox.
+const PATHAO_BASE_URL =
+  process.env.PATHAO_BASE_URL ||
+  (NODE_ENV === 'production' ? PATHAO_PRODUCTION_BASE_URL : PATHAO_SANDBOX_BASE_URL);
 
 const RECONCILE_INTERVAL_MIN_MS = 1000;
 const RECONCILE_INTERVAL_DEFAULT_MS = 15 * 60 * 1000;
@@ -40,6 +70,14 @@ function parseReconcileIntervalMs(value) {
 }
 
 /**
+ * Strips trailing slashes from a base URL so URLs assembled from it never
+ * contain a double slash (e.g. ".../admin/orders/<id>").
+ */
+function normalizeBaseUrl(value) {
+  return String(value || '').replace(/\/+$/, '');
+}
+
+/**
  * Centralized configuration.
  *
  * Future code MUST NOT read process.env directly; it should read from this
@@ -56,7 +94,7 @@ function parseReconcileIntervalMs(value) {
  *   phases tighten validation.
  */
 const config = {
-  env: process.env.NODE_ENV || 'development',
+  env: NODE_ENV,
   port: Number.parseInt(process.env.PORT, 10) || 4000,
 
   db: {
@@ -99,14 +137,14 @@ const config = {
   },
 
   pathao: {
-    // Sandbox by default (development/test); production defaults to Hermes.
-    // Pathao's sandbox is publicly accessible with the documented demo
-    // credentials (see .env.example and docs/decisions/ADR-0017-courier-integration.md).
-    baseUrl:
-      process.env.PATHAO_BASE_URL ||
-      (process.env.NODE_ENV === 'production'
-        ? 'https://api-hermes.pathao.com'
-        : 'https://courier-api-sandbox.pathao.com'),
+    // 'sandbox' in every non-production environment (development/test default)
+    // vs 'production'. Matches the application env; the actual target host is
+    // `baseUrl`. Production validation rejects a sandbox `baseUrl`.
+    mode: NODE_ENV === 'production' ? 'production' : 'sandbox',
+    // Production defaults to Hermes (https://api-hermes.pathao.com) unless
+    // PATHAO_BASE_URL is intentionally provided; every other environment uses
+    // the public sandbox. Production validation rejects a sandbox base URL.
+    baseUrl: PATHAO_BASE_URL,
     clientId: process.env.PATHAO_CLIENT_ID || '',
     clientSecret: process.env.PATHAO_CLIENT_SECRET || '',
     username: process.env.PATHAO_USERNAME || '',
@@ -126,7 +164,9 @@ const config = {
     // Provider selection: 'mock' (deterministic, no credentials — used by
     // development and the test suite) or 'pathao'. Production MUST set
     // COURIER_PROVIDER=pathao explicitly; running production on 'mock' emits a
-    // loud warning and validation rejects pathao without its credentials.
+    // loud warning. COURIER_PROVIDER=pathao requires all five PATHAO_*
+    // credentials — missing values, sandbox demo credentials, or a sandbox
+    // base URL all fail fast in production.
     provider: process.env.COURIER_PROVIDER || 'mock',
     // Best-effort courier dispatch immediately after an admin confirms an
     // order (true) vs. explicit dispatch via POST /admin/orders/:id/courier/
@@ -167,6 +207,28 @@ const config = {
         : EMAIL_PORT === 465,
   },
 
+  admin: {
+    // Recipient of the admin NEW ORDER email (Phase 11, ADR-0019). Every
+    // successfully placed order triggers a separate HTML email to this address
+    // in addition to the customer confirmation. Empty disables the admin email
+    // (the order flow never fails because of it).
+    email: process.env.ADMIN_EMAIL || '',
+    // Base URL of the admin dashboard, used to build the "View Order in Admin
+    // Dashboard" link in the admin NEW ORDER email. Trailing slashes are
+    // stripped. Defaults to the local admin dashboard for development.
+    dashboardBaseUrl: normalizeBaseUrl(
+      process.env.ADMIN_DASHBOARD_BASE_URL || 'http://localhost:3000'
+    ),
+  },
+
+  storefront: {
+    // Base URL of the public customer storefront, used to build the "Track Your
+    // Order" link in the customer ORDER_PLACED email. Trailing slashes are
+    // stripped. Defaults to the local storefront for development; empty leaves
+    // the tracking CTA out of the email entirely.
+    baseUrl: normalizeBaseUrl(process.env.STORE_URL || 'http://localhost:3000'),
+  },
+
   notifications: {
     // Master switch for customer notifications (Phase 11, ADR-0019). When
     // disabled the NotificationService is a no-op and business flows run
@@ -180,7 +242,34 @@ const config = {
       Number.parseInt(process.env.NOTIFICATIONS_DEDUPE_WINDOW_MS, 10) ||
       NOTIFICATIONS_DEDUPE_WINDOW_DEFAULT_MS,
   },
+
+  cors: {
+    // Comma-separated allowlist of browser origins that may call the API
+    // cross-origin (the storefront and admin dashboard). Empty in production
+    // denies all cross-origin requests (same-origin only); empty in
+    // development/test allows every origin for convenience.
+    origins: (process.env.CORS_ORIGINS || '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  },
 };
+
+/**
+ * Returns the names of any Pathao fields still set to Pathao's publicly
+ * published sandbox demo values. Used to prevent demo credentials from
+ * accidentally reaching production.
+ */
+function sandboxDemoCredentialFields() {
+  const demo = PATHAO_SANDBOX_DEMO_CREDENTIALS;
+  const matched = [];
+  if (config.pathao.clientId === demo.clientId) matched.push('PATHAO_CLIENT_ID');
+  if (config.pathao.clientSecret === demo.clientSecret) matched.push('PATHAO_CLIENT_SECRET');
+  if (config.pathao.username === demo.username) matched.push('PATHAO_USERNAME');
+  if (config.pathao.password === demo.password) matched.push('PATHAO_PASSWORD');
+  if (config.pathao.storeId === demo.storeId) matched.push('PATHAO_STORE_ID');
+  return matched;
+}
 
 function validate() {
   const isProd = config.env === 'production';
@@ -209,6 +298,39 @@ function validate() {
         );
       }
     }
+    if (isProd) {
+      const demoFields = sandboxDemoCredentialFields();
+      if (demoFields.length > 0) {
+        throw new Error(
+          `Sandbox demo credentials must not be used in production (${demoFields.join(', ')}). ` +
+            'Set COURIER_PROVIDER=pathao with the real merchant PATHAO credentials from the Pathao merchant dashboard.'
+        );
+      }
+      if (config.pathao.baseUrl === PATHAO_SANDBOX_BASE_URL) {
+        throw new Error(
+          'PATHAO_BASE_URL resolves to the Pathao sandbox in production. ' +
+            'Unset PATHAO_BASE_URL so production uses https://api-hermes.pathao.com.'
+        );
+      }
+    }
+  } else if (isProd) {
+    // COURIER_PROVIDER=mock is inert (no network, no credentials), but the
+    // sandbox demo values must still be flagged so they are not carried into a
+    // later provider switch.
+    const demoFields = sandboxDemoCredentialFields();
+    if (demoFields.length > 0) {
+      console.warn(
+        `[config] Sandbox demo Pathao credentials detected in production (${demoFields.join(', ')}). ` +
+          'They are ignored while COURIER_PROVIDER=mock, but they MUST be replaced with the ' +
+          'real merchant credentials before enabling COURIER_PROVIDER=pathao.'
+      );
+    }
+    if (config.pathao.baseUrl === PATHAO_SANDBOX_BASE_URL) {
+      console.warn(
+        '[config] PATHAO_BASE_URL points at the Pathao sandbox in production. ' +
+          'Unset PATHAO_BASE_URL so production uses https://api-hermes.pathao.com.'
+      );
+    }
   }
   if (isProd && config.courier.provider === 'mock') {
     console.warn(
@@ -235,6 +357,14 @@ function validate() {
     console.warn(
       '[config] EMAIL_PROVIDER=mock is active in production. No real emails will be sent.'
     );
+  }
+
+  if (config.email.provider === 'smtp' && !config.admin.email) {
+    if (!isTest) {
+      console.warn(
+        '[config] ADMIN_EMAIL is not set. Admin "new order" emails will be skipped. Set ADMIN_EMAIL to receive them.'
+      );
+    }
   }
 
   const rawInterval = process.env.COURIER_RECONCILE_INTERVAL_MS;
@@ -270,6 +400,19 @@ function validate() {
     console.warn(
       '[config] BETTER_AUTH_JWKS_URL is not set. Authenticated endpoints will reject all tokens until the Better Auth JWKS URL is configured. See .env.example.'
     );
+  }
+
+  if (isProd) {
+    if (!process.env.STORE_URL) {
+      console.warn(
+        '[config] STORE_URL is not set in production. Customer order emails will link to http://localhost:3000. Set STORE_URL to the production storefront base URL.'
+      );
+    }
+    if (!process.env.ADMIN_DASHBOARD_BASE_URL) {
+      console.warn(
+        '[config] ADMIN_DASHBOARD_BASE_URL is not set in production. Admin new-order emails will link to http://localhost:3000. Set ADMIN_DASHBOARD_BASE_URL to the production admin dashboard base URL.'
+      );
+    }
   }
 }
 

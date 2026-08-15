@@ -6,9 +6,9 @@ const { withTransaction } = require('../../config/database');
 const { normalizePagination } = require('../../utils/pagination');
 const { assertObjectId } = require('./refund.validation');
 const { toRefundOutput } = require('./refund.serializer');
-const { REFUND_LIMITS, REFUND_MESSAGES } = require('./refund.constants');
+const { REFUND_LIMITS, REFUND_MESSAGES, REFUND_PAYMENT_METHODS } = require('./refund.constants');
 const { REFUND_STATUSES } = require('./refund.constants');
-const { PAYMENT_METHODS } = require('../orders/order.constants');
+const { isManualPaymentMethod } = require('../orders/order.constants');
 const { PAYMENT_STATUSES } = require('../payments/payment.constants');
 
 /**
@@ -128,7 +128,7 @@ class RefundService {
   async createRefundInTransaction({ return: returnDoc, order, performedBy, session }) {
     const amount = this.computeRefundAmount(returnDoc.items);
 
-    const isManual = order.paymentMethod === PAYMENT_METHODS.MANUAL;
+    const isManual = isManualPaymentMethod(order.paymentMethod);
     let paymentId = null;
     if (isManual) {
       const payment = await this.paymentRepository.findOne(
@@ -147,7 +147,7 @@ class RefundService {
         order: String(order._id),
         customer: String(order.customerId),
         paymentId,
-        paymentMethod: isManual ? PAYMENT_METHODS.MANUAL : PAYMENT_METHODS.COD,
+        paymentMethod: isManual ? REFUND_PAYMENT_METHODS.MANUAL : REFUND_PAYMENT_METHODS.COD,
         amount,
         status: REFUND_STATUSES.PENDING,
         statusHistory: [

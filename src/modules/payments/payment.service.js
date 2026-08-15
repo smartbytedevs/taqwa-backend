@@ -11,12 +11,14 @@ const { normalizePagination } = require('../../utils/pagination');
 const {
   PAYMENT_STATUSES,
   PAYMENT_MESSAGES,
+  PAYMENT_METHOD_TYPES,
 } = require('./payment.constants');
-const { ORDER_STATUSES } = require('../orders/order.constants');
+const {
+  ORDER_STATUSES,
+  isManualPaymentMethod,
+} = require('../orders/order.constants');
 const { NOTIFICATION_EVENT_TYPES } = require('../notifications/notification.constants');
 const { createMaybeNotify } = require('../notifications/notification.service');
-
-const ORDER_MANUAL_METHOD = 'MANUAL';
 
 /**
  * Payment business logic (Phase 08, ADR-0016).
@@ -27,7 +29,8 @@ const ORDER_MANUAL_METHOD = 'MANUAL';
  *
  * Submission flow:
  *   1. Customer-scoped order lookup (cross-customer reads → 404, IDOR-safe).
- *   2. Eligibility: own order, `paymentMethod: 'MANUAL'`, status PENDING or
+ *   2. Eligibility: own order, a MANUAL payment method (`MANUAL`, `BKASH` or
+ *      `BANK_TRANSFER` — CARD orders are ineligible), status PENDING or
  *      CONFIRMED.
  *   3. Exact-amount check against `order.totals.grandTotalMinorUnits`.
  *   4. Proof upload (media service, OUTSIDE the DB transaction).
@@ -84,6 +87,14 @@ class PaymentService {
       400,
       'This payment method is not active',
       ERROR_CODES.PAYMENT_METHOD_INACTIVE
+    );
+  }
+
+  paymentMethodNotManual() {
+    return new ApiError(
+      400,
+      PAYMENT_MESSAGES.PAYMENT_METHOD_NOT_MANUAL,
+      ERROR_CODES.PAYMENT_METHOD_NOT_MANUAL
     );
   }
 
@@ -222,7 +233,7 @@ class PaymentService {
       throw this.paymentNotFound();
     }
     if (
-      order.paymentMethod !== ORDER_MANUAL_METHOD ||
+      !isManualPaymentMethod(order.paymentMethod) ||
       (order.status !== ORDER_STATUSES.PENDING && order.status !== ORDER_STATUSES.CONFIRMED)
     ) {
       throw this.orderNotEligible();
@@ -234,6 +245,9 @@ class PaymentService {
     }
     if (!method.isActive) {
       throw this.paymentMethodInactive();
+    }
+    if (method.type !== PAYMENT_METHOD_TYPES.MANUAL) {
+      throw this.paymentMethodNotManual();
     }
 
     const expectedAmount = order.totals.grandTotalMinorUnits;

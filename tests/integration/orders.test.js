@@ -96,6 +96,39 @@ test('checkout creates a PENDING order with server-derived money/zone and clears
   }
 ));
 
+test('checkout records BKASH, BANK_TRANSFER and CARD; rejects an unknown method', withServer(
+  () => withCart(),
+  async (baseUrl) => {
+    for (const [method, key] of [
+      ['BKASH', 'key-bkash'],
+      ['BANK_TRANSFER', 'key-bank'],
+      ['CARD', 'key-card'],
+    ]) {
+      await seedCartViaApi(baseUrl, tokens.tokenCustomer, [{ productVariantId: V1, quantity: 1 }]);
+      const res = await request(
+        'POST',
+        `${baseUrl}${BASE}/checkout`,
+        tokens.tokenCustomer,
+        checkoutBody({ paymentMethod: method }),
+        checkoutHeaders(key)
+      );
+      assert.equal(res.status, 201, `${method}: checkout must succeed`);
+      assert.equal((await res.json()).data.order.paymentMethod, method);
+    }
+
+    await seedCartViaApi(baseUrl, tokens.tokenCustomer, [{ productVariantId: V1, quantity: 1 }]);
+    const res = await request(
+      'POST',
+      `${baseUrl}${BASE}/checkout`,
+      tokens.tokenCustomer,
+      checkoutBody({ paymentMethod: 'UPI' }),
+      checkoutHeaders('key-upi')
+    );
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, ERROR_CODES.INVALID_ORDER);
+  }
+));
+
 test('checkout without an Idempotency-Key is rejected (400)', withServer(
   () => withCart(),
   async (baseUrl) => {

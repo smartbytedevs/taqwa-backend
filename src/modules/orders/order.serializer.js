@@ -20,6 +20,7 @@ function serializeAddress(address) {
     district: address.district,
     postalCode: address.postalCode,
     country: address.country,
+    email: address.email || null,
   };
 }
 
@@ -80,6 +81,34 @@ function serializeCustomerOrder(order) {
   return serializeOrder(order, { includeReservations: false });
 }
 
+/**
+ * Public order-status representation for `GET /orders/status`. Deliberately
+ * omits the delivery address, `customerId`, `statusHistory`, and reservation
+ * internals so a phone-verified lookup never exposes customer data.
+ */
+function serializeOrderStatus(order) {
+  return {
+    id: String(order._id || order.id),
+    orderNumber: order.orderNumber,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    totals: {
+      itemsSubtotalMinorUnits: order.totals.itemsSubtotalMinorUnits,
+      totalDiscountMinorUnits: order.totals.totalDiscountMinorUnits,
+      deliveryFeeMinorUnits: order.totals.deliveryFeeMinorUnits,
+      grandTotalMinorUnits: order.totals.grandTotalMinorUnits,
+    },
+    items: (order.items || []).map((item) => ({
+      id: String(item._id || item.id),
+      productName: item.productName,
+      quantity: item.quantity,
+      lineTotalMinorUnits: item.lineTotalMinorUnits,
+    })),
+    createdAt: order.createdAt ? new Date(order.createdAt).toISOString() : null,
+    updatedAt: order.updatedAt ? new Date(order.updatedAt).toISOString() : null,
+  };
+}
+
 function serializeAdminOrder(order) {
   return serializeOrder(order, { includeReservations: true });
 }
@@ -87,5 +116,6 @@ function serializeAdminOrder(order) {
 module.exports = {
   serializeOrder,
   serializeCustomerOrder,
+  serializeOrderStatus,
   serializeAdminOrder,
 };

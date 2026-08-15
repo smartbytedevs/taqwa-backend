@@ -10,33 +10,30 @@ function isInteger(value) {
 }
 
 /**
- * Inventory — stock levels for ONE product variant (Phase 06, ADR-0014).
+ * Inventory — stock levels for a Product OR a ProductVariant (Phase 06, ADR-0014).
  *
- * Inventory belongs to a product variant (`productVariantId` references
- * `ProductVariant._id`) and NEVER duplicates catalog data (name/slug/
- * size/color/SKU live in the catalog). One inventory record per variant
- * (`productVariantId` unique).
- *
- * Quantities are NON-NEGATIVE integers. Zero is valid (out-of-stock).
- * Derived quantities are NEVER stored — the serializer computes:
- *
- *   availableOnlineQuantity = onlineQuantity - reservedQuantity
- *   totalPhysicalQuantity   = onlineQuantity + offlineQuantity
- *
- * Invariants (enforced by the service, never by clamping):
- *   onlineQuantity  >= 0
- *   offlineQuantity >= 0
- *   reservedQuantity >= 0
- *   reservedQuantity <= onlineQuantity
+ * Supports both:
+ * 1. Simple Products (no variants): `productId` set, `productVariantId: null`.
+ * 2. Variant Products: `productId` set AND `productVariantId` set.
  */
 const inventorySchema = new Schema(
   {
+    productId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Product',
+      required: true,
+      index: true,
+    },
     productVariantId: {
       type: Schema.Types.ObjectId,
       ref: 'ProductVariant',
-      required: true,
-      unique: true,
+      default: null,
       index: true,
+    },
+    outletId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Outlet',
+      default: null,
     },
     onlineQuantity: {
       type: Number,
@@ -86,14 +83,8 @@ const inventorySchema = new Schema(
   { timestamps: true }
 );
 
-// One inventory record per variant — the database-level guard for
-// INITIALIZE races (the service also pre-checks and maps the duplicate key
-// error to INVENTORY_ALREADY_EXISTS).
-inventorySchema.index({ productVariantId: 1 }, { unique: true });
-
-// Low-stock sweep: availableOnlineQuantity (online - reserved) is a DERIVED
-// value, so the repository expresses it with an $expr filter. This index
-// still helps the query locate candidates cheaply by online stock.
+// One inventory record per (product, variant, outlet) combination.
+inventorySchema.index({ productId: 1, productVariantId: 1, outletId: 1 }, { unique: true });
 inventorySchema.index({ onlineQuantity: 1, lowStockThreshold: 1 });
 
 module.exports = mongoose.model('Inventory', inventorySchema);

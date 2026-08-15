@@ -12,6 +12,7 @@
 const CART_LIMITS = Object.freeze({
   ITEMS_MAX: 100,
   QUANTITY_MAX: 1_000_000_000,
+  SELECTED_SIZE_MAX: 50,
 });
 
 /**
@@ -21,7 +22,11 @@ const CART_LIMITS = Object.freeze({
  * operator injection, and client-controlled money. `customerId` is ALWAYS
  * derived from `req.user`, never accepted from the request body.
  */
-const CART_ITEM_INPUT_FIELDS = Object.freeze(['productVariantId', 'quantity']);
+const CART_ITEM_INPUT_FIELDS = Object.freeze([
+  'productVariantId',
+  'quantity',
+  'selectedSize',
+]);
 
 const CART_MESSAGES = Object.freeze({
   CART_FETCHED: 'Cart retrieved successfully',

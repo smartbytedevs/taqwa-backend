@@ -49,6 +49,25 @@ function normalizeQuantity(raw) {
   return raw;
 }
 
+function normalizeSelectedSize(raw) {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    throw invalid('selectedSize must be a string when provided');
+  }
+  const value = raw.trim();
+  if (value.length === 0) {
+    throw invalid('selectedSize must not be empty');
+  }
+  if (value.length > CART_LIMITS.SELECTED_SIZE_MAX) {
+    throw invalid(
+      `selectedSize must be at most ${CART_LIMITS.SELECTED_SIZE_MAX} characters`
+    );
+  }
+  return value;
+}
+
 function validateAddItemInput(body) {
   assertBodyShape(body);
   assertNoUnknownKeys(body, CART_ITEM_INPUT_FIELDS);
@@ -57,6 +76,7 @@ function validateAddItemInput(body) {
     value: {
       productVariantId: assertObjectId(raw.productVariantId, 'productVariantId'),
       quantity: normalizeQuantity(raw.quantity),
+      selectedSize: normalizeSelectedSize(raw.selectedSize),
     },
   };
 }

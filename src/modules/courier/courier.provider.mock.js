@@ -29,7 +29,13 @@ const {
  */
 function createMockCourierProvider({ now = Date.now } = {}) {
   const registry = new Map();
-  let sequence = 0;
+  // Consignment ids MUST be globally unique: the shipment model enforces a
+  // unique `consignmentId` index (like a real provider), so a counter that
+  // restarts at MOCK-000001 on every process boot would collide with a
+  // previously stored ACTIVE shipment and blow up the next dispatch with an
+  // E11000. Seed the counter with the process start time so ids stay unique
+  // across restarts while keeping the `MOCK-<digits>` shape.
+  let sequence = Date.now();
 
   function nextConsignmentId() {
     sequence += 1;
