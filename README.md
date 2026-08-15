@@ -293,5 +293,7 @@ their phases.
 - The backend is a standalone REST API and has **no dependency on the frontend**.
 - Authentication is owned by the frontend (Next.js + Better Auth); the backend
   verifies JWTs and enforces RBAC. It does not implement its own auth system.
-- Real Better Auth integration (JWKS URL, issuer, audience) is **pending
-  frontend confirmation**; until then authenticated routes reject all tokens.
+- Production integration is wired end to end: the backend verifies tokens
+  against the frontend's JWKS (`https://www.taqwactg.com/api/auth/jwks`) with
+  issuer/audience `https://www.taqwactg.com` and the RS256 allowlist. The apex
+  `https://taqwactg.com` 308-redirects to the www canonical origin.

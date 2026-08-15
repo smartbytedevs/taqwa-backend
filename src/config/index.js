@@ -106,7 +106,10 @@ const config = {
   },
 
   auth: {
-    // PENDING: confirm with the frontend Better Auth implementation.
+    // Issuer/audience/JWKS must match the frontend Better Auth configuration
+    // exactly (see src/integrations/auth/jwtVerifier.js). Production
+    // validation below fail-fasts when any of them is missing, not https, or
+    // points at localhost.
     jwksUrl: process.env.BETTER_AUTH_JWKS_URL || '',
     issuer: process.env.BETTER_AUTH_ISSUER || '',
     audience: process.env.BETTER_AUTH_AUDIENCE || '',
@@ -271,6 +274,102 @@ function sandboxDemoCredentialFields() {
   return matched;
 }
 
+/**
+ * Validates a production URL value. Returns a problem description string, or
+ * null when the value is acceptable.
+ *
+ * Production requirements (per the deployment audit):
+ *  - must be a valid absolute URL,
+ *  - must use https,
+ *  - must NOT point at localhost / 127.0.0.1 / ::1.
+ */
+function productionUrlProblem(value) {
+  if (!value) {
+    return 'is required in production';
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'must be a valid absolute URL';
+  }
+  const problems = [];
+  if (url.protocol !== 'https:') {
+    problems.push('must use https in production');
+  }
+  const host = url.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    problems.push('must not point at localhost in production');
+  }
+  return problems.length > 0 ? problems.join(' and ') : null;
+}
+
+/**
+ * Production-only URL guards. A production deployment that targets localhost or
+ * plain-http origins is always a misconfiguration (broken issuer/audience
+ * matching, CORS never letting the real storefront through, or localhost links
+ * sent to customers/admins), so it fails fast instead of shipping a silently
+ * broken deployment.
+ */
+function validateProductionUrls() {
+  const isProd = config.env === 'production';
+  if (!isProd) {
+    return;
+  }
+
+  const problems = [];
+
+  // Better Auth JWT verification targets. Missing/invalid here means every
+  // authenticated request fails with 401 — the exact production outage fixed by
+  // this deployment audit.
+  const authUrlMap = {
+    BETTER_AUTH_JWKS_URL: config.auth.jwksUrl,
+    BETTER_AUTH_ISSUER: config.auth.issuer,
+    BETTER_AUTH_AUDIENCE: config.auth.audience,
+  };
+  for (const [name, value] of Object.entries(authUrlMap)) {
+    const problem = productionUrlProblem(value);
+    if (problem) {
+      problems.push(`${name} ${problem}`);
+    }
+  }
+
+  // Email base URLs. When set they must be real https origins — never
+  // localhost links sent to customers or admins. When unset the existing
+  // warnings below still fire (the email just omits the CTA / falls back).
+  for (const name of ['STORE_URL', 'ADMIN_DASHBOARD_BASE_URL']) {
+    const raw = process.env[name];
+    if (!raw) continue;
+    const problem = productionUrlProblem(raw);
+    if (problem) {
+      problems.push(`${name} ${problem}`);
+    }
+  }
+
+  // CORS origins: each entry must be an https origin (no path) and never
+  // localhost. Origins only — paths like /admin/dashboard are rejected.
+  for (const origin of config.cors.origins) {
+    const problem = productionUrlProblem(origin);
+    if (problem) {
+      problems.push(`CORS_ORIGINS entry "${origin}" ${problem}`);
+      continue;
+    }
+    const url = new URL(origin);
+    if (url.pathname !== '/' && url.pathname !== '') {
+      problems.push(
+        `CORS_ORIGINS entry "${origin}" must be an origin without a path`
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `Invalid production configuration: ${problems.join('; ')}. ` +
+        'See .env.example for the correct production values.'
+    );
+  }
+}
+
 function validate() {
   const isProd = config.env === 'production';
   const isTest = config.env === 'test';
@@ -278,6 +377,8 @@ function validate() {
   const missing = [];
   if (!config.db.uri) missing.push('MONGODB_URI');
   if (isProd && !config.auth.jwksUrl) missing.push('BETTER_AUTH_JWKS_URL');
+  if (isProd && !config.auth.issuer) missing.push('BETTER_AUTH_ISSUER');
+  if (isProd && !config.auth.audience) missing.push('BETTER_AUTH_AUDIENCE');
 
   if (config.courier.provider === 'pathao') {
     const pathaoMissing = [];
@@ -413,6 +514,10 @@ function validate() {
         '[config] ADMIN_DASHBOARD_BASE_URL is not set in production. Admin new-order emails will link to http://localhost:3000. Set ADMIN_DASHBOARD_BASE_URL to the production admin dashboard base URL.'
       );
     }
+
+    // Run last so the friendlier "Missing required environment variables"
+    // message (above) wins when multiple values are missing at once.
+    validateProductionUrls();
   }
 }
 

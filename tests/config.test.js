@@ -40,12 +40,16 @@ const SANDBOX_DEMO_CREDENTIALS = {
 };
 
 // A production environment that satisfies the non-Pathao requirements so that
-// only Pathao-related validation decides the outcome.
+// only Pathao-related validation decides the outcome. BETTER_AUTH_ISSUER /
+// BETTER_AUTH_AUDIENCE mirror the real frontend contract (they are required in
+// production and must be https).
 function productionBaseEnv(extra = {}) {
   return {
     NODE_ENV: 'production',
     MONGODB_URI: 'mongodb://host:27017/taqwa',
     BETTER_AUTH_JWKS_URL: 'https://auth.example.com/jwks',
+    BETTER_AUTH_ISSUER: 'https://auth.example.com',
+    BETTER_AUTH_AUDIENCE: 'https://auth.example.com',
     PATHAO_BASE_URL: '',
     ...extra,
   };
@@ -171,6 +175,130 @@ test('config throws in production when BETTER_AUTH_JWKS_URL is missing', () => {
         BETTER_AUTH_JWKS_URL: '',
       }),
     /BETTER_AUTH_JWKS_URL/
+  );
+});
+
+test('config throws in production when BETTER_AUTH_ISSUER is missing', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        NODE_ENV: 'production',
+        MONGODB_URI: 'mongodb://host:27017/taqwa',
+        BETTER_AUTH_JWKS_URL: 'https://auth.example.com/jwks',
+        BETTER_AUTH_ISSUER: '',
+        BETTER_AUTH_AUDIENCE: 'https://auth.example.com',
+      }),
+    /BETTER_AUTH_ISSUER/
+  );
+});
+
+test('config throws in production when BETTER_AUTH_AUDIENCE is missing', () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        NODE_ENV: 'production',
+        MONGODB_URI: 'mongodb://host:27017/taqwa',
+        BETTER_AUTH_JWKS_URL: 'https://auth.example.com/jwks',
+        BETTER_AUTH_ISSUER: 'https://auth.example.com',
+        BETTER_AUTH_AUDIENCE: '',
+      }),
+    /BETTER_AUTH_AUDIENCE/
+  );
+});
+
+test('config throws in production when a Better Auth URL points at localhost', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ BETTER_AUTH_ISSUER: 'http://localhost:3000' })
+      ),
+    /localhost/
+  );
+});
+
+test('config throws in production when a Better Auth URL is not https', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ BETTER_AUTH_ISSUER: 'http://taqwactg.com' })
+      ),
+    /must use https/
+  );
+});
+
+test('config accepts the real production Better Auth contract', () => {
+  const config = loadConfig(
+    productionBaseEnv({
+      BETTER_AUTH_JWKS_URL: 'https://www.taqwactg.com/api/auth/jwks',
+      BETTER_AUTH_ISSUER: 'https://www.taqwactg.com',
+      BETTER_AUTH_AUDIENCE: 'https://www.taqwactg.com',
+    })
+  );
+  assert.equal(config.auth.jwksUrl, 'https://www.taqwactg.com/api/auth/jwks');
+  assert.equal(config.auth.issuer, 'https://www.taqwactg.com');
+  assert.equal(config.auth.audience, 'https://www.taqwactg.com');
+});
+
+test('config throws in production when CORS_ORIGINS contains localhost', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ CORS_ORIGINS: 'https://taqwactg.com,http://localhost:3000' })
+      ),
+    /localhost/
+  );
+});
+
+test('config throws in production when a CORS origin contains a path', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ CORS_ORIGINS: 'https://www.taqwactg.com/admin/dashboard' })
+      ),
+    /without a path/
+  );
+});
+
+test('config accepts the real production CORS origins', () => {
+  const config = loadConfig(
+    productionBaseEnv({
+      CORS_ORIGINS: 'https://www.taqwactg.com,https://taqwactg.com',
+    })
+  );
+  assert.deepEqual(config.cors.origins, [
+    'https://www.taqwactg.com',
+    'https://taqwactg.com',
+  ]);
+});
+
+test('config throws in production when STORE_URL points at localhost', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ STORE_URL: 'http://localhost:3000' })),
+    /STORE_URL/
+  );
+});
+
+test('config throws in production when ADMIN_DASHBOARD_BASE_URL points at localhost', () => {
+  assert.throws(
+    () =>
+      loadConfig(
+        productionBaseEnv({ ADMIN_DASHBOARD_BASE_URL: 'http://localhost:3000/admin/dashboard' })
+      ),
+    /ADMIN_DASHBOARD_BASE_URL/
+  );
+});
+
+test('config accepts the real production email base URLs', () => {
+  const config = loadConfig(
+    productionBaseEnv({
+      STORE_URL: 'https://www.taqwactg.com',
+      ADMIN_DASHBOARD_BASE_URL: 'https://www.taqwactg.com/admin/dashboard',
+    })
+  );
+  assert.equal(config.storefront.baseUrl, 'https://www.taqwactg.com');
+  assert.equal(
+    config.admin.dashboardBaseUrl,
+    'https://www.taqwactg.com/admin/dashboard'
   );
 });
 

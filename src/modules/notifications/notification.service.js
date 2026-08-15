@@ -97,6 +97,20 @@ function createMaybeNotifyAdminEmail(notificationService) {
 }
 
 /**
+ * Builds the admin order deep-link for the "new order received" email.
+ *
+ * `adminDashboardBaseUrl` (ADMIN_DASHBOARD_BASE_URL) points at the dashboard
+ * page (e.g. https://www.taqwactg.com/admin/dashboard). The deep link targets
+ * the real admin order route, so the path is derived from the SITE ORIGIN of
+ * the dashboard URL — never appended after the dashboard path (that would
+ * produce ".../admin/dashboard/admin/orders/<id>").
+ */
+function buildAdminOrderUrl(dashboardBaseUrl, entityRef) {
+  const origin = new URL(dashboardBaseUrl).origin;
+  return `${origin}/admin/orders/${String(entityRef)}`;
+}
+
+/**
  * Notification business logic (Phase 11, ADR-0019).
  *
  * Creates a Notification audit record and attempts best-effort delivery. Two
@@ -418,7 +432,7 @@ class NotificationService {
     if (this.adminDashboardBaseUrl && entityRef) {
       renderData = {
         ...data,
-        adminOrderUrl: `${this.adminDashboardBaseUrl}/admin/orders/${entityRef}`,
+        adminOrderUrl: buildAdminOrderUrl(this.adminDashboardBaseUrl, entityRef),
       };
     }
 

@@ -519,6 +519,28 @@ function adminEmailData(overrides = {}) {
   };
 }
 
+test('notifyAdminEmail builds the admin order URL from the SITE ORIGIN even when the dashboard base URL has a path', async () => {
+  const { service, notificationRepo } = createHarness({
+    adminEmail: 'orders@taqwa.test',
+    adminDashboardBaseUrl: 'https://www.taqwactg.com/admin/dashboard',
+  });
+  const notification = await service.notifyAdminEmail({
+    userId: CUSTOMER,
+    eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+    data: adminEmailData(),
+  });
+
+  assert.ok(notification);
+  assert.equal(
+    notification.payload.adminOrderUrl,
+    'https://www.taqwactg.com/admin/orders/order-1'
+  );
+  assert.ok(
+    !notification.payload.adminOrderUrl.includes('/admin/dashboard'),
+    'the dashboard path must not be duplicated into the deep link'
+  );
+});
+
 test('notifyAdminEmail renders the template, sends to the configured admin email, and marks the record SENT', async () => {
   const { service, notificationRepo, emailService } = createHarness({
     adminEmail: 'orders@taqwa.test',
