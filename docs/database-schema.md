@@ -361,7 +361,7 @@ if the catalog or inventory changes.
 | `idempotencyKey` | `String` | Yes | Client `Idempotency-Key` header value, stored on the order. |
 | `status` | `String` | Yes (default `PENDING`) | Enum: `PENDING` / `CONFIRMED` / `PROCESSING` (reachable) + `CANCELLED` / `REJECTED` (terminal). `SHIPPED` / `DELIVERED` / `RETURN_REQUESTED` / `RETURNED` reserved for future phases — unreachable (see `docs/order-state-machine.md`). |
 | `statusHistory` | `Array` | Yes (default `[]`) | Embedded `{ status, at, by, note }` records; every transition appends. |
-| `delivery` | `Subdoc` | Yes | `{ address: { fullName, phone, line1, line2, city, area, district, postalCode, country }, zone, deliveryFeeMinorUnits }`. `zone` is derived server-side (`INSIDE_CHITTAGONG` / `OUTSIDE_CHITTAGONG`); `deliveryFeeMinorUnits` is a Phase 07 constant, currently `0` (amount PENDING business confirmation). |
+| `delivery` | `Subdoc` | Yes | `{ address: { fullName, phone, line1, line2, city, area, district, postalCode, country }, zone, deliveryFeeMinorUnits }`. `zone` (`INSIDE_CHITTAGONG` / `OUTSIDE_CHITTAGONG`) is the customer-selected delivery-charge zone, validated against the enum and defaulted to the address-derived zone (`classifyDeliveryZone`) when omitted; `deliveryFeeMinorUnits` is the zone's server-side constant — `INSIDE_CHITTAGONG` = `8000`, `OUTSIDE_CHITTAGONG` = `15000` (paisa). |
 | `totals` | `Subdoc` | Yes | `{ itemsSubtotalMinorUnits, totalDiscountMinorUnits, deliveryFeeMinorUnits, grandTotalMinorUnits }`. Server-computed at checkout. |
 | `items` | `Array` | Yes | IMMUTABLE embedded `OrderItem` snapshot subdocuments (see below). |
 | `reservationReference` | `Subdoc` | No | `{ reservationIds: [ObjectId], referenceType: 'ORDER' }` — links to the Phase 06 `Reservation` records created in the checkout transaction. |
@@ -447,7 +447,7 @@ instructions.
 | `code` | `String` | Yes | Unique, `[A-Z0-9_]{1,50}`, uppercase. **Immutable after creation.** |
 | `displayName` | `String` | Yes | Trimmed, max 100. |
 | `type` | `String` | Yes (default `MANUAL`) | `MANUAL` in Phase 08; wallet types reserved for future phases. |
-| `metadata` | `Subdoc` | Yes (default `{}`) | Allowlisted fields: `accountName`, `accountNumber`, `bankName`, `branch`, `routingNumber`, `instructions` (each ≤ 200 chars). |
+| `metadata` | `Subdoc` | Yes (default `{}`) | Allowlisted fields: `accountName`, `accountNumber`, `bankName`, `branch`, `district`, `accountType`, `routingNumber`, `instructions` (each ≤ 200 chars). |
 | `isActive` | `Boolean` | Yes (default `true`) | Soft deactivation. |
 | `sortOrder` | `Number` | Yes (default `0`) | Integer 0 – 100,000; drives customer listing (`sortOrder ASC`). |
 | `createdAt` / `updatedAt` | `Date` | — | Via `timestamps: true`. |

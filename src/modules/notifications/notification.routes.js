@@ -22,6 +22,17 @@ const { createEmailProvider } = require('../../integrations/email');
  */
 const defaultEmailService = createEmailProvider(config.email);
 
+if (config.email.provider === 'smtp') {
+  console.log(
+    `[email] provider=smtp host=${config.email.host || '(unset)'}:${config.email.port} ` +
+      `transport=${config.email.secure ? 'implicit-tls' : 'starttls'} from=${config.email.from || '(unset)'}`
+  );
+} else {
+  console.log(
+    `[email] provider=${config.email.provider || 'mock'} (mock discards every email; no real messages are sent)`
+  );
+}
+
 const defaultNotificationService = new NotificationService({
   notificationRepository: createNotificationRepository(Notification),
   userRepository: createUserRepository(User),

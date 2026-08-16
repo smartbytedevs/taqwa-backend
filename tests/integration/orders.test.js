@@ -84,7 +84,7 @@ test('checkout creates a PENDING order with server-derived money/zone and clears
     assert.equal(order.delivery.zone, 'INSIDE_CHITTAGONG');
     assert.equal(order.totals.itemsSubtotalMinorUnits, 254000);
     assert.equal(order.totals.totalDiscountMinorUnits, 6000);
-    assert.equal(order.totals.grandTotalMinorUnits, 248000);
+    assert.equal(order.totals.grandTotalMinorUnits, 256000);
     assert.equal(order.reservationReference, undefined, 'reservation internals hidden from the customer');
     assert.equal(order.customerId, '507f1f77bcf86cd799439111');
     assert.equal(order.items.length, 2);
@@ -161,12 +161,12 @@ test('checkout is idempotent: retry returns the same order, different body confl
   }
 ));
 
-test('checkout rejects client money, zone, status, and identity fields', withServer(
+test('checkout rejects client money, fee, invalid zone, status, and identity fields', withServer(
   () => withCart(),
   async (baseUrl) => {
     const badBodies = [
-      checkoutBody({ delivery: { address: { city: 'Dhaka', district: 'Dhaka', fullName: 'A', phone: '1', line1: 'L', area: 'A', postalCode: '1', country: 'BD' }, zone: 'OUTSIDE_CHITTAGONG' } }),
       checkoutBody({ delivery: { address: { city: 'Dhaka', district: 'Dhaka', fullName: 'A', phone: '1', line1: 'L', area: 'A', postalCode: '1', country: 'BD' }, deliveryFeeMinorUnits: 5000 } }),
+      checkoutBody({ delivery: { address: { city: 'Dhaka', district: 'Dhaka', fullName: 'A', phone: '1', line1: 'L', area: 'A', postalCode: '1', country: 'BD' }, zone: 'DHAKA' } }),
       { ...checkoutBody(), totals: { grandTotalMinorUnits: 1 } },
       { ...checkoutBody(), status: 'CONFIRMED' },
       { ...checkoutBody(), customerId: '507f1f77bcf86cd799439999' },

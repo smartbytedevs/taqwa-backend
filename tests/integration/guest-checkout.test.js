@@ -210,7 +210,7 @@ test('guest checkout creates an order owned by the guest and clears the guest ca
     assert.equal(order.status, 'PENDING');
     assert.equal(order.paymentMethod, 'COD');
     assert.match(order.orderNumber, /^TAQ-\d{8}-\d{6}$/);
-    assert.equal(order.totals.grandTotalMinorUnits, 200000);
+    assert.equal(order.totals.grandTotalMinorUnits, 208000);
 
     const guest = users.find((u) => u.authProviderId === `guest:${GUEST_A}`);
     assert.equal(order.customerId, guest._id, 'the order belongs to the guest customer');

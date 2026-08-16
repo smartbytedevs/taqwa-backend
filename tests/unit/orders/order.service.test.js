@@ -167,8 +167,8 @@ test('checkout creates a PENDING order with server-derived money, zone, and rese
   assert.equal(order.delivery.zone, 'INSIDE_CHITTAGONG');
   assert.equal(order.totals.itemsSubtotalMinorUnits, 254000);
   assert.equal(order.totals.totalDiscountMinorUnits, 6000);
-  assert.equal(order.totals.deliveryFeeMinorUnits, 0);
-  assert.equal(order.totals.grandTotalMinorUnits, 248000);
+  assert.equal(order.totals.deliveryFeeMinorUnits, 8000);
+  assert.equal(order.totals.grandTotalMinorUnits, 256000);
   assert.equal(order.items[0].unitPriceMinorUnits, 100000);
   assert.equal(order.items[0].discountMinorUnits, 0);
   assert.equal(order.items[1].unitPriceMinorUnits, 54000, 'percentage discount applied on top of override price');
@@ -234,6 +234,32 @@ test('checkout inside-Chittagong vs outside zone derivation', async () => {
     idempotencyKey: 'order-key-2',
   });
   assert.equal(outside.order.delivery.zone, 'OUTSIDE_CHITTAGONG');
+});
+
+test('checkout honors the customer-selected zone and charges its fee', async () => {
+  const ctx = buildContext();
+  await seedCart(ctx.cartRepo, [{ productVariantId: V1, productId: P1, quantity: 1 }]);
+
+  // Chattogram address would derive INSIDE, but the customer's selection wins.
+  const inside = await doCheckout(ctx, {
+    body: { delivery: { address: { ...VALID_ADDRESS }, zone: 'INSIDE_CHITTAGONG' } },
+  });
+  assert.equal(inside.order.delivery.zone, 'INSIDE_CHITTAGONG');
+  assert.equal(inside.order.delivery.deliveryFeeMinorUnits, 8000);
+  assert.equal(inside.order.totals.deliveryFeeMinorUnits, 8000);
+
+  const ctx2 = buildContext();
+  await seedCart(ctx2.cartRepo, [{ productVariantId: V1, productId: P1, quantity: 1 }]);
+  const outside = await ctx2.orderService.checkout({
+    customerId: CUSTOMER_ID,
+    delivery: { address: { ...VALID_ADDRESS }, zone: 'OUTSIDE_CHITTAGONG' },
+    notes: null,
+    paymentMethod: 'COD',
+    idempotencyKey: 'order-key-zone',
+  });
+  assert.equal(outside.order.delivery.zone, 'OUTSIDE_CHITTAGONG');
+  assert.equal(outside.order.delivery.deliveryFeeMinorUnits, 15000);
+  assert.equal(outside.order.totals.deliveryFeeMinorUnits, 15000);
 });
 
 test('checkout retry with the same key + body returns the original order (idempotent)', async () => {

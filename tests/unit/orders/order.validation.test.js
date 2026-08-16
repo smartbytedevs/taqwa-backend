@@ -12,7 +12,7 @@ const {
   assertObjectId,
 } = require('../../../src/modules/orders/order.validation');
 const { ERROR_CODES } = require('../../../src/constants');
-const { PAYMENT_METHODS, ORDER_LIMITS } = require('../../../src/modules/orders/order.constants');
+const { PAYMENT_METHODS, ORDER_LIMITS, DELIVERY_ZONES } = require('../../../src/modules/orders/order.constants');
 
 const VALID_ADDRESS = {
   fullName: 'Amina Rahman',
@@ -40,7 +40,7 @@ test('a well-formed checkout body validates and normalizes', () => {
   assert.equal(value.delivery.address.country, 'BD');
   assert.equal(value.paymentMethod, PAYMENT_METHODS.COD);
   assert.equal(value.notes, null);
-  assert.equal(value.delivery.zone, undefined, 'zone is never accepted');
+  assert.equal(value.delivery.zone, null, 'zone defaults to null (address-derived) when not supplied');
 });
 
 test('country is uppercased and must be BD', () => {
@@ -52,13 +52,31 @@ test('country is uppercased and must be BD', () => {
   );
 });
 
-test('client-supplied zone / deliveryFee are rejected as server-derived', () => {
-  for (const extra of [
-    { delivery: { address: { ...VALID_ADDRESS }, zone: 'INSIDE_CHITTAGONG' } },
+test('the customer-selected delivery zone is accepted and normalized', () => {
+  for (const zone of Object.values(DELIVERY_ZONES)) {
+    const { value } = validateCheckoutInput(
+      validBody({ delivery: { address: { ...VALID_ADDRESS }, zone } })
+    );
+    assert.equal(value.delivery.zone, zone, `${zone} is preserved`);
+  }
+  const { value: lower } = validateCheckoutInput(
+    validBody({ delivery: { address: { ...VALID_ADDRESS }, zone: 'inside_chittagong' } })
+  );
+  assert.equal(lower.delivery.zone, DELIVERY_ZONES.INSIDE_CHITTAGONG, 'zone is uppercased');
+  const { value: blank } = validateCheckoutInput(
+    validBody({ delivery: { address: { ...VALID_ADDRESS }, zone: '  ' } })
+  );
+  assert.equal(blank.delivery.zone, null, 'blank zone normalizes to null (address-derived)');
+});
+
+test('an invalid delivery zone and a client-supplied delivery fee are rejected', () => {
+  for (const bad of [
+    { delivery: { address: { ...VALID_ADDRESS }, zone: 'DHAKA' } },
+    { delivery: { address: { ...VALID_ADDRESS }, zone: 42 } },
     { delivery: { address: { ...VALID_ADDRESS }, deliveryFeeMinorUnits: 5000 } },
   ]) {
     assert.throws(
-      () => validateCheckoutInput(validBody(extra)),
+      () => validateCheckoutInput(validBody(bad)),
       (err) => err.code === ERROR_CODES.INVALID_ORDER
     );
   }

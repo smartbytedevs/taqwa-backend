@@ -117,6 +117,8 @@ const PAYMENT_METHOD_METADATA_FIELDS = Object.freeze([
   'accountNumber',
   'bankName',
   'branch',
+  'district',
+  'accountType',
   'routingNumber',
   'instructions',
 ]);

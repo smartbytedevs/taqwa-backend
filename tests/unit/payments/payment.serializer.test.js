@@ -79,13 +79,15 @@ test('payment method customer serializer exposes public transfer metadata only',
     code: 'BANK_TRANSFER',
     displayName: 'Bank Transfer',
     type: 'MANUAL',
-    metadata: { accountName: 'Taqwa', accountNumber: '0123', bankName: 'DBBL', branch: 'GEC', routingNumber: '09', instructions: 'Ref' },
+    metadata: { accountName: 'Taqwa', accountNumber: '0123', bankName: 'DBBL', branch: 'GEC', district: 'Chittagong', accountType: 'Current', routingNumber: '09', instructions: 'Ref' },
     isActive: true,
     sortOrder: 3,
     createdAt: new Date('2026-08-08T00:00:00Z'),
   };
   const out = serializePaymentMethodForCustomer(method);
   assert.equal(out.metadata.accountNumber, '0123');
+  assert.equal(out.metadata.district, 'Chittagong');
+  assert.equal(out.metadata.accountType, 'Current');
   assert.equal(out.metadata.instructions, 'Ref');
   assert.equal('isActive' in out, false);
   assert.equal('sortOrder' in out, false);

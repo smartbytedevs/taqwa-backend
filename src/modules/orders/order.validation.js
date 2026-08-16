@@ -5,6 +5,7 @@ const { ERROR_CODES } = require('../../constants');
 const {
   ORDER_LIMITS,
   ORDER_INPUT_FIELDS,
+  DELIVERY_ZONE_VALUES,
   PAYMENT_METHODS,
   PAYMENT_METHOD_VALUES,
   ORDER_MESSAGES,
@@ -139,9 +140,34 @@ function normalizeCountry(raw, errorFn) {
 }
 
 /**
- * Validates the checkout body. Client-controlled money/status/zone/orderNumber/
- * identity fields are rejected by the allowlist — totals, fees, zone, and
- * orderNumber are ALWAYS server-derived at checkout.
+ * Normalizes the optional customer-selected delivery zone. Absent / null /
+ * blank → `null` (the service then derives the zone from the address). Any
+ * other value must be a DELIVERY_ZONE enum; the fee is ALWAYS read from
+ * `DELIVERY_FEES_MINOR_UNITS[zone]` server-side, never from the client.
+ */
+function normalizeDeliveryZone(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    throw invalidOrder('delivery.zone must be a string or null');
+  }
+  const zone = raw.trim().toUpperCase();
+  if (zone === '') {
+    return null;
+  }
+  if (!DELIVERY_ZONE_VALUES.includes(zone)) {
+    throw invalidOrder(`delivery.zone must be one of: ${DELIVERY_ZONE_VALUES.join(', ')}`);
+  }
+  return zone;
+}
+
+/**
+ * Validates the checkout body. Client-controlled money/status/orderNumber/
+ * identity fields are rejected by the allowlist — totals, fees, and orderNumber
+ * are ALWAYS server-derived at checkout. The delivery zone is the ONE exception
+ * (the customer's declared delivery-charge selection); it is validated against
+ * the enum and its fee is still computed server-side.
  */
 function validateCheckoutInput(body) {
   assertBodyShape(body);
@@ -158,11 +184,12 @@ function validateCheckoutInput(body) {
         throw invalidDelivery(`MongoDB update operators are not allowed (found "${key}")`);
       }
     }
-    if (raw.delivery.zone !== undefined || raw.delivery.deliveryFeeMinorUnits !== undefined) {
-      throw invalidOrder('delivery.zone and delivery.deliveryFeeMinorUnits are server-derived and cannot be set');
+    if (raw.delivery.deliveryFeeMinorUnits !== undefined) {
+      throw invalidOrder('delivery.deliveryFeeMinorUnits is server-derived and cannot be set');
     }
     delivery = {
       address: normalizeDeliveryAddress(raw.delivery.address, invalidDelivery),
+      zone: normalizeDeliveryZone(raw.delivery.zone),
     };
   } else {
     throw invalidOrder('delivery is required');

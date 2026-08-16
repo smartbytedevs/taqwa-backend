@@ -442,30 +442,23 @@ function validate() {
   if (config.email.provider === 'smtp') {
     const smtpMissing = [];
     if (!config.email.host) smtpMissing.push('EMAIL_HOST');
+    if (!config.email.user) smtpMissing.push('EMAIL_USER');
+    if (!config.email.password) smtpMissing.push('EMAIL_PASSWORD');
     if (!config.email.from) smtpMissing.push('EMAIL_FROM');
-    if (smtpMissing.length > 0) {
-      if (isProd) {
-        throw new Error(`EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}`);
-      }
-      if (!isTest) {
-        console.warn(
-          `[config] EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}. See .env.example.`
-        );
-      }
-    }
-  }
-  if (isProd && config.email.provider === 'mock') {
-    console.warn(
-      '[config] EMAIL_PROVIDER=mock is active in production. No real emails will be sent.'
-    );
-  }
-
-  if (config.email.provider === 'smtp' && !config.admin.email) {
-    if (!isTest) {
+    // Production throws below (after the shared missing-vars report) so a
+    // missing MONGODB_URI / auth URL is always reported first. Non-production
+    // environments only warn.
+    if (smtpMissing.length > 0 && !isProd && !isTest) {
       console.warn(
-        '[config] ADMIN_EMAIL is not set. Admin "new order" emails will be skipped. Set ADMIN_EMAIL to receive them.'
+        `[config] EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}. See .env.example.`
       );
     }
+  }
+
+  if (config.email.provider === 'smtp' && !config.admin.email && !isProd && !isTest) {
+    console.warn(
+      '[config] ADMIN_EMAIL is not set. Admin "new order" emails will be skipped. Set ADMIN_EMAIL to receive them.'
+    );
   }
 
   const rawInterval = process.env.COURIER_RECONCILE_INTERVAL_MS;
@@ -504,14 +497,40 @@ function validate() {
   }
 
   if (isProd) {
-    if (!process.env.STORE_URL) {
-      console.warn(
-        '[config] STORE_URL is not set in production. Customer order emails will link to http://localhost:3000. Set STORE_URL to the production storefront base URL.'
+    // EMAIL — fail fast in production so a deployment (e.g. Vercel) can never
+    // boot into a silently-broken email system:
+    //   * EMAIL_PROVIDER=mock (or unset, which defaults to mock) discards every
+    //     email while the notification records still read SENT — the exact
+    //     silent outage this audit fixes;
+    //   * missing SMTP credentials would make every send record NOT_CONFIGURED;
+    //   * missing ADMIN_EMAIL silently disables the admin new-order email;
+    //   * missing STORE_URL / ADMIN_DASHBOARD_BASE_URL would put localhost
+    //     links inside production emails.
+    if (config.email.provider !== 'smtp') {
+      throw new Error(
+        'EMAIL_PROVIDER must be "smtp" in production (found: ' +
+          `${config.email.provider || '(unset — defaults to mock)'}). ` +
+          'EMAIL_PROVIDER=mock silently discards every email while notifications record SENT. ' +
+          'Set EMAIL_PROVIDER=smtp plus the real EMAIL_* values in the deployment environment.'
       );
     }
-    if (!process.env.ADMIN_DASHBOARD_BASE_URL) {
-      console.warn(
-        '[config] ADMIN_DASHBOARD_BASE_URL is not set in production. Admin new-order emails will link to http://localhost:3000. Set ADMIN_DASHBOARD_BASE_URL to the production admin dashboard base URL.'
+    const smtpMissing = [];
+    if (!config.email.host) smtpMissing.push('EMAIL_HOST');
+    if (!config.email.user) smtpMissing.push('EMAIL_USER');
+    if (!config.email.password) smtpMissing.push('EMAIL_PASSWORD');
+    if (!config.email.from) smtpMissing.push('EMAIL_FROM');
+    if (smtpMissing.length > 0) {
+      throw new Error(`EMAIL_PROVIDER=smtp requires: ${smtpMissing.join(', ')}`);
+    }
+    const prodEmailMissing = [];
+    if (!config.admin.email) prodEmailMissing.push('ADMIN_EMAIL');
+    if (!process.env.STORE_URL) prodEmailMissing.push('STORE_URL');
+    if (!process.env.ADMIN_DASHBOARD_BASE_URL) prodEmailMissing.push('ADMIN_DASHBOARD_BASE_URL');
+    if (prodEmailMissing.length > 0) {
+      throw new Error(
+        `Production email configuration requires: ${prodEmailMissing.join(', ')}. ` +
+          'ADMIN_EMAIL receives the new-order email; STORE_URL and ADMIN_DASHBOARD_BASE_URL ' +
+          'build the links inside customer/admin emails (never localhost in production).'
       );
     }
 

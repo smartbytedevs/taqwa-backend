@@ -481,7 +481,11 @@ class OrderService {
         );
       }
 
-      const zone = classifyDeliveryZone(delivery.address);
+      // The customer's delivery-charge selection is honored when provided
+      // (validated against the enum at the boundary); otherwise the zone falls
+      // back to the server-side address classification. The fee is ALWAYS read
+      // from DELIVERY_FEES_MINOR_UNITS — never from the client.
+      const zone = delivery.zone || classifyDeliveryZone(delivery.address);
       const deliveryFee = DELIVERY_FEES_MINOR_UNITS[zone];
       const totals = this.computeTotals(lines, deliveryFee);
 

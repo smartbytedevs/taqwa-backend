@@ -845,7 +845,7 @@ Body fields (unknown/operator keys, client `totals`, `deliveryFee`,
 
 | Field | Type | Notes |
 | ----- | ---- | ----- |
-| `delivery` | `Object` | **Required.** `{ address: { fullName, phone, line1, line2?, city, area, district, postalCode, country } }`. `country` must be `BD` (else `400 INVALID_DELIVERY_ADDRESS`). `zone` and `deliveryFeeMinorUnits` are server-derived and ignored if provided. |
+| `delivery` | `Object` | **Required.** `{ address: { fullName, phone, line1, line2?, city, area, district, postalCode, country }, zone? }`. `country` must be `BD` (else `400 INVALID_DELIVERY_ADDRESS`). `zone` (optional) is the customer-selected delivery-charge zone (`INSIDE_CHITTAGONG` / `OUTSIDE_CHITTAGONG`, validated → else `400 INVALID_ORDER`); when omitted the address-derived zone is used. `deliveryFeeMinorUnits` is server-derived and rejected if provided. |
 | `notes` | `String` | Optional, max 1000 chars. |
 | `paymentMethod` | `String` | Optional; `COD` or `MANUAL` (default `COD`). `CARD`/other values → `400 INVALID_ORDER`. A `MANUAL` order is later paid through the payments endpoints (§ Payments below). |
 
@@ -855,8 +855,8 @@ body under the same key → `409 ORDER_IDEMPOTENCY_CONFLICT`.
 
 Server flow (one MongoDB transaction): load the cart → validate every line
 against the live ACTIVE catalog → compute price snapshots (effective price via
-`computeEffectiveSellingPrice`, never client values) → derive `zone` via
-`classifyDeliveryZone` → reserve ONLINE stock per line
+`computeEffectiveSellingPrice`, never client values) → resolve `zone` (the
+validated customer selection, falling back to `classifyDeliveryZone`) → reserve ONLINE stock per line
 (`createReservationInTransaction`, bypassing the service-level single-reference
 guard; the unique reference is `{referenceType: 'ORDER', referenceId:
 orderId}`) → create the Order + embedded OrderItems + `statusHistory` →
@@ -881,8 +881,8 @@ Response `201`:
       "totals": {
         "itemsSubtotalMinorUnits": 270000,
         "totalDiscountMinorUnits": 30000,
-        "deliveryFeeMinorUnits": 0,
-        "grandTotalMinorUnits": 270000
+        "deliveryFeeMinorUnits": 8000,
+        "grandTotalMinorUnits": 248000
       },
       "delivery": {
         "address": {
@@ -897,7 +897,7 @@ Response `201`:
           "country": "BD"
         },
         "zone": "INSIDE_CHITTAGONG",
-        "deliveryFeeMinorUnits": 0
+        "deliveryFeeMinorUnits": 8000
       },
       "items": [
         {

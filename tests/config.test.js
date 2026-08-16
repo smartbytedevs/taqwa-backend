@@ -25,6 +25,15 @@ const ENV_KEYS = [
   'ADMIN_DASHBOARD_BASE_URL',
   'STORE_URL',
   'EMAIL_PROVIDER',
+  'EMAIL_HOST',
+  'EMAIL_PORT',
+  'EMAIL_USER',
+  'EMAIL_PASSWORD',
+  'EMAIL_FROM',
+  'EMAIL_SECURE',
+  'EMAIL_TIMEOUT_MS',
+  'NOTIFICATIONS_ENABLED',
+  'NOTIFICATIONS_DEDUPE_WINDOW_MS',
   'CORS_ORIGINS',
 ];
 
@@ -42,7 +51,10 @@ const SANDBOX_DEMO_CREDENTIALS = {
 // A production environment that satisfies the non-Pathao requirements so that
 // only Pathao-related validation decides the outcome. BETTER_AUTH_ISSUER /
 // BETTER_AUTH_AUDIENCE mirror the real frontend contract (they are required in
-// production and must be https).
+// production and must be https). The email block mirrors the real production
+// contract as well: EMAIL_PROVIDER=smtp plus SMTP credentials and the
+// admin/storefront URLs are all REQUIRED in production (fail fast), so every
+// production scenario below starts from a valid email configuration.
 function productionBaseEnv(extra = {}) {
   return {
     NODE_ENV: 'production',
@@ -51,6 +63,15 @@ function productionBaseEnv(extra = {}) {
     BETTER_AUTH_ISSUER: 'https://auth.example.com',
     BETTER_AUTH_AUDIENCE: 'https://auth.example.com',
     PATHAO_BASE_URL: '',
+    EMAIL_PROVIDER: 'smtp',
+    EMAIL_HOST: 'smtp.example.com',
+    EMAIL_PORT: '587',
+    EMAIL_USER: 'smtp-user',
+    EMAIL_PASSWORD: 'smtp-password',
+    EMAIL_FROM: 'noreply@example.com',
+    ADMIN_EMAIL: 'orders@example.com',
+    STORE_URL: 'https://www.taqwactg.com',
+    ADMIN_DASHBOARD_BASE_URL: 'https://www.taqwactg.com/admin/dashboard',
     ...extra,
   };
 }
@@ -486,6 +507,76 @@ test('config does not warn about a missing ADMIN_EMAIL when one is set', () => {
     !warnings.some((msg) => msg.includes('ADMIN_EMAIL')),
     'no ADMIN_EMAIL warning is emitted when the variable is set'
   );
+});
+
+// --- Production email fail-fast guards (Phase 11 deployment audit) ---
+// EMAIL_PROVIDER=mock (or unset, which defaults to mock) silently discards
+// every email while notification records still read SENT. Production must
+// therefore FAIL FAST instead of booting into a silently-broken email system.
+
+test('config throws in production when EMAIL_PROVIDER is unset', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ EMAIL_PROVIDER: '' })),
+    /EMAIL_PROVIDER must be "smtp" in production/
+  );
+});
+
+test('config throws in production when EMAIL_PROVIDER is mock', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ EMAIL_PROVIDER: 'mock' })),
+    /EMAIL_PROVIDER must be "smtp" in production/
+  );
+});
+
+test('config throws in production when SMTP credentials are missing', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ EMAIL_USER: '', EMAIL_PASSWORD: '' })),
+    /EMAIL_USER, EMAIL_PASSWORD/
+  );
+});
+
+test('config throws in production when EMAIL_FROM is missing', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ EMAIL_FROM: '' })),
+    /EMAIL_FROM/
+  );
+});
+
+test('config throws in production when ADMIN_EMAIL is missing', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ ADMIN_EMAIL: '' })),
+    /ADMIN_EMAIL/
+  );
+});
+
+test('config throws in production when STORE_URL is missing', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ STORE_URL: '' })),
+    /STORE_URL/
+  );
+});
+
+test('config throws in production when ADMIN_DASHBOARD_BASE_URL is missing', () => {
+  assert.throws(
+    () => loadConfig(productionBaseEnv({ ADMIN_DASHBOARD_BASE_URL: '' })),
+    /ADMIN_DASHBOARD_BASE_URL/
+  );
+});
+
+test('config accepts the full real production email configuration', () => {
+  const config = loadConfig(productionBaseEnv());
+  assert.equal(config.email.provider, 'smtp');
+  assert.equal(config.email.host, 'smtp.example.com');
+  assert.equal(config.email.user, 'smtp-user');
+  assert.equal(config.email.password, 'smtp-password');
+  assert.equal(config.email.from, 'noreply@example.com');
+  assert.equal(config.admin.email, 'orders@example.com');
+  assert.equal(config.storefront.baseUrl, 'https://www.taqwactg.com');
+});
+
+test('config defaults to the mock email provider outside production', () => {
+  const config = loadConfig({ NODE_ENV: 'test' });
+  assert.equal(config.email.provider, 'mock');
 });
 
 test('config defaults the CORS allowlist to empty', () => {

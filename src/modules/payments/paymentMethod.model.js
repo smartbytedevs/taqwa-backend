@@ -46,6 +46,8 @@ const paymentMethodSchema = new Schema(
           accountNumber: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
           bankName: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
           branch: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
+          district: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
+          accountType: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
           routingNumber: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
           instructions: { type: String, default: null, trim: true, maxlength: PAYMENT_LIMITS.METADATA_FIELD_MAX },
         },

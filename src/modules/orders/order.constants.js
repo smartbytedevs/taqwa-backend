@@ -64,9 +64,11 @@ const RESERVED_ORDER_STATUSES = Object.freeze([
 ]);
 
 /**
- * Delivery zones (server-derived, NEVER client-supplied). The fee table is
- * PENDING business confirmation: both entries currently contribute 0, and
- * changing the amounts is a single-point change here.
+ * Delivery zones. The customer selects the zone at checkout (an optional
+ * `delivery.zone` on the checkout body, validated against this enum); when no
+ * selection is sent the zone falls back to the server-side address
+ * classification in delivery.js. The fee table lives HERE so the amounts can
+ * change in one place: ৳80 inside Chittagong, ৳150 outside.
  */
 const DELIVERY_ZONES = Object.freeze({
   INSIDE_CHITTAGONG: 'INSIDE_CHITTAGONG',
@@ -76,8 +78,8 @@ const DELIVERY_ZONES = Object.freeze({
 const DELIVERY_ZONE_VALUES = Object.freeze(Object.values(DELIVERY_ZONES));
 
 const DELIVERY_FEES_MINOR_UNITS = Object.freeze({
-  [DELIVERY_ZONES.INSIDE_CHITTAGONG]: 0,
-  [DELIVERY_ZONES.OUTSIDE_CHITTAGONG]: 0,
+  [DELIVERY_ZONES.INSIDE_CHITTAGONG]: 8000,
+  [DELIVERY_ZONES.OUTSIDE_CHITTAGONG]: 15000,
 });
 
 /**

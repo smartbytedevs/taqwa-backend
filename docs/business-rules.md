@@ -307,10 +307,10 @@ to the frontend and never committed to the repository (see `.gitignore`).
     unitPriceMinorUnits × quantity`.
   - `itemsSubtotalMinorUnits` = Σ line totals.
   - `totalDiscountMinorUnits` = Σ per-unit discounts × quantities.
-  - `deliveryFeeMinorUnits` = Phase 07 constant by zone — **both
-    `DELIVERY_FEES_MINOR_UNITS.INSIDE_CHITTAGONG` and
-    `.OUTSIDE_CHITTAGONG` are currently `0`** (amounts PENDING business
-    confirmation; single-point change when confirmed).
+  - `deliveryFeeMinorUnits` = zone constant from
+    `DELIVERY_FEES_MINOR_UNITS` — **`INSIDE_CHITTAGONG` = `8000` (৳80),
+    `OUTSIDE_CHITTAGONG` = `15000` (৳150)**; single-point change in
+    `order.constants.js`.
   - `grandTotalMinorUnits = itemsSubtotal − totalDiscount + deliveryFee`.
 - **No purchase-price snapshots** this phase (even for admins) — selling-side
   snapshots only (§3, ADR-0015); purchase-cost protection is a future
@@ -318,11 +318,13 @@ to the frontend and never committed to the repository (see `.gitignore`).
 
 ### 12.3 Delivery zone
 
-- `delivery.zone` is **derived server-side**, never accepted from the client
-  (`INSIDE_CHITTAGONG` / `OUTSIDE_CHITTAGONG`). The pure function
-  `classifyDeliveryZone(address)` in `src/modules/orders/delivery.js` decides
-  the zone; the decision boundary is centralized so the fee table can change in
-  one place.
+- `delivery.zone` (`INSIDE_CHITTAGONG` / `OUTSIDE_CHITTAGONG`) is the
+  **customer-selected delivery-charge zone**: it is validated against the enum
+  at checkout (a malformed zone → `400 INVALID_ORDER`) and its fee is ALWAYS
+  read server-side from `DELIVERY_FEES_MINOR_UNITS`. When omitted, it falls
+  back to the pure function `classifyDeliveryZone(address)` in
+  `src/modules/orders/delivery.js`; the fee table lives in one place
+  (`order.constants.js`).
 - The delivery address `country` must be `BD` (`INVALID_DELIVERY_ADDRESS`).
 
 ### 12.4 Order state machine
@@ -374,7 +376,9 @@ to the frontend and never committed to the repository (see `.gitignore`).
 - `orderNumber` = `TAQ-YYYYMMDD-XXXXXX`, generated server-side, unique
   (unique index + bounded retry; exhaustion → `ORDER_NUMBER_GENERATION_FAILED`).
 - Customers cannot set `orderNumber`; status, totals, items, and
-  `delivery.zone`/fees are never client-controllable.
+  `delivery.deliveryFeeMinorUnits` are never client-controllable. The delivery
+  `zone` IS customer-selectable (§12.3) — the only client-supplied checkout
+  value that affects money, and its fee is still server-derived.
 
 ### 12.8 Customer scoping & access control
 

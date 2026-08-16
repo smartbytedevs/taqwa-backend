@@ -601,7 +601,7 @@ test('checkout raises an ADMIN_ORDER_PLACED notification with human-readable ord
   assert.equal(call.data.orderNumber, ctx.orderRepo.docs[0].orderNumber);
   assert.equal(call.data.customerName, 'Amina Rahman');
   assert.equal(call.data.itemCount, 2);
-  assert.equal(call.data.grandTotalMinorUnits, 200000);
+  assert.equal(call.data.grandTotalMinorUnits, 208000);
   assert.equal(call.data.paymentMethod, 'COD');
 
   const rendered = require('../../../src/modules/notifications/templates').notificationTemplates[
@@ -645,8 +645,8 @@ test('checkout fires an ADMIN_ORDER_PLACED_EMAIL notification with the sanitized
   assert.deepEqual(call.data.totals, {
     itemsSubtotalMinorUnits: 200000,
     totalDiscountMinorUnits: 0,
-    deliveryFeeMinorUnits: 0,
-    grandTotalMinorUnits: 200000,
+    deliveryFeeMinorUnits: 8000,
+    grandTotalMinorUnits: 208000,
   });
   assert.equal(call.data.items.length, 1);
   assert.deepEqual(call.data.items[0], {
@@ -723,7 +723,7 @@ test('checkout carries the guest email into the ORDER_PLACED notification data',
   assert.ok(placed.data.order.createdAt instanceof Date, 'the order date is carried for the email');
   assert.equal(placed.data.order.notes, null);
   assert.equal(placed.data.order.totals.itemsSubtotalMinorUnits, 200000);
-  assert.equal(placed.data.order.totals.grandTotalMinorUnits, 200000);
+  assert.equal(placed.data.order.totals.grandTotalMinorUnits, 208000);
   assert.equal(placed.data.order.items[0].unitPriceMinorUnits, 100000);
   assert.deepEqual(placed.data.order.items[0].variantAttributes, { size: '52' });
   assert.equal(placed.data.order.items[0].productImageUrl, null);

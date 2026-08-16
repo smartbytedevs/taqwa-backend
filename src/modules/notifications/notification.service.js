@@ -6,6 +6,7 @@ const { normalizePagination } = require('../../utils/pagination');
 const { assertObjectId } = require('./notification.validation');
 const { toNotificationOutput } = require('./notification.serializer');
 const { NOTIFICATION_CHANNELS, NOTIFICATION_STATUSES, NOTIFICATION_MESSAGES } = require('./notification.constants');
+const { maskRecipient, recipientDomain } = require('../../integrations/email/email.safe-log');
 const {
   NOTIFICATION_ERROR_CODES,
   NotificationError,
@@ -285,9 +286,18 @@ class NotificationService {
         reason: 'No email provider configured',
         at: now,
       });
+      console.warn('[notifications] email skipped', {
+        eventType,
+        channel,
+        recipientType: 'customer',
+        recipientDomain: recipientDomain(email),
+        provider: null,
+        reason: 'No email provider configured',
+      });
       return notification;
     }
 
+    const startedAt = Date.now();
     try {
       const result = await this.emailService.sendEmail({
         to: customer.email,
@@ -300,11 +310,32 @@ class NotificationService {
         providerRef: (result && result.messageId) || null,
         deliveredAt: now,
       });
+      console.info('[notifications] email delivered', {
+        eventType,
+        channel,
+        recipientType: 'customer',
+        recipientDomain: recipientDomain(email),
+        provider: (result && result.provider) || this.emailService.provider || null,
+        messageId: (result && result.messageId) || null,
+        durationMs: Date.now() - startedAt,
+      });
     } catch (err) {
       await this.notificationRepository.markFailed(notification._id, {
         code: (err && err.code) || 'EMAIL_SEND_FAILED',
         message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
         at: now,
+      });
+      console.error('[notifications] email delivery failed', {
+        eventType,
+        channel,
+        recipientType: 'customer',
+        recipientDomain: recipientDomain(email),
+        provider: this.emailService.provider || null,
+        error: {
+          code: (err && err.code) || 'EMAIL_SEND_FAILED',
+          message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
+        },
+        durationMs: Date.now() - startedAt,
       });
     }
 
@@ -465,9 +496,18 @@ class NotificationService {
         reason: 'No email provider configured',
         at: now,
       });
+      console.warn('[notifications] email skipped', {
+        eventType,
+        channel: NOTIFICATION_CHANNELS.EMAIL,
+        recipientType: 'admin',
+        recipientDomain: recipientDomain(recipientEmail),
+        provider: null,
+        reason: 'No email provider configured',
+      });
       return notification;
     }
 
+    const startedAt = Date.now();
     try {
       const result = await this.emailService.sendEmail({
         to: recipientEmail,
@@ -480,11 +520,32 @@ class NotificationService {
         providerRef: (result && result.messageId) || null,
         deliveredAt: now,
       });
+      console.info('[notifications] email delivered', {
+        eventType,
+        channel: NOTIFICATION_CHANNELS.EMAIL,
+        recipientType: 'admin',
+        recipientDomain: recipientDomain(recipientEmail),
+        provider: (result && result.provider) || this.emailService.provider || null,
+        messageId: (result && result.messageId) || null,
+        durationMs: Date.now() - startedAt,
+      });
     } catch (err) {
       await this.notificationRepository.markFailed(notification._id, {
         code: (err && err.code) || 'EMAIL_SEND_FAILED',
         message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
         at: now,
+      });
+      console.error('[notifications] email delivery failed', {
+        eventType,
+        channel: NOTIFICATION_CHANNELS.EMAIL,
+        recipientType: 'admin',
+        recipientDomain: recipientDomain(recipientEmail),
+        provider: this.emailService.provider || null,
+        error: {
+          code: (err && err.code) || 'EMAIL_SEND_FAILED',
+          message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
+        },
+        durationMs: Date.now() - startedAt,
       });
     }
 

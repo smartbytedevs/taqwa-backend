@@ -139,7 +139,7 @@ test('manual-method orders (BKASH) cannot be confirmed until the payment is VERI
       checkoutBody({ paymentMethod: 'BKASH' })
     );
     assert.equal(order.paymentMethod, 'BKASH');
-    assert.equal(order.totals.grandTotalMinorUnits, 100000);
+    assert.equal(order.totals.grandTotalMinorUnits, 108000);
 
     const blocked = await request(
       'POST',
