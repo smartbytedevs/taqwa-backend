@@ -64,8 +64,8 @@ function createCapturingNotificationService() {
       calls.push({ userId, eventType, data });
       return null;
     },
-    async notifyAdminEmail({ userId, to, eventType, data }) {
-      calls.push({ userId, to, eventType, data });
+    async notifyAdminEmail({ userId, to, eventType, data, persist }) {
+      calls.push({ userId, to, eventType, data, persist });
       return null;
     },
   };
@@ -612,7 +612,7 @@ test('checkout raises an ADMIN_ORDER_PLACED notification with human-readable ord
   assert.ok(!rendered.title.includes(orderId));
 });
 
-test('checkout fires an ADMIN_ORDER_PLACED_EMAIL notification with the sanitized order payload', async () => {
+test('checkout fires the ADMIN_ORDER_PLACED_EMAIL email-only side effect with the sanitized order payload', async () => {
   const ctx = buildContext();
   const orderId = await seedAndCheckout(ctx);
   const order = ctx.orderRepo.docs[0];
@@ -620,9 +620,10 @@ test('checkout fires an ADMIN_ORDER_PLACED_EMAIL notification with the sanitized
   const emailCalls = ctx.notificationService.calls.filter(
     (call) => call.eventType === 'ADMIN_ORDER_PLACED_EMAIL'
   );
-  assert.equal(emailCalls.length, 1, 'exactly one admin email notification per placed order');
+  assert.equal(emailCalls.length, 1, 'exactly one admin email side effect per placed order');
   const call = emailCalls[0];
   assert.equal(call.userId, CUSTOMER_ID);
+  assert.equal(call.persist, false, 'the admin email is email-only — no Notification record is created');
   assert.equal(call.to, undefined, 'the destination comes from the service config, not the order service');
   assert.equal(call.data.entityRef, orderId);
   assert.equal(call.data.orderNumber, order.orderNumber);
@@ -699,6 +700,7 @@ test('a checkout retry (same idempotency key) does not duplicate the admin notif
     (call) => call.eventType === 'ADMIN_ORDER_PLACED_EMAIL'
   );
   assert.equal(emailCalls.length, 1, 'the retry does not fire a second admin email');
+  assert.equal(emailCalls[0].persist, false);
 });
 
 test('checkout carries the guest email into the ORDER_PLACED notification data', async () => {

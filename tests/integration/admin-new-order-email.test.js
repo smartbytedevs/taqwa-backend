@@ -131,11 +131,28 @@ test('checkout sends the customer confirmation AND the admin new-order email', w
   const emailRecords = harness.notificationRepository.docs.filter(
     (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL
   );
-  assert.equal(emailRecords.length, 1);
-  assert.equal(emailRecords[0].status, NOTIFICATION_STATUSES.SENT);
-  assert.equal(emailRecords[0].recipientEmail, ADMIN_EMAIL);
-  assert.equal(String(emailRecords[0].recipient), '507f1f77bcf86cd799439111');
-  assert.equal(emailRecords[0].payload.adminOrderUrl, `${ADMIN_BASE_URL}/admin/orders/${order.id}`);
+  assert.equal(
+    emailRecords.length,
+    0,
+    'the admin new-order email is delivered but never persisted as an in-app notification'
+  );
+
+  const customerRecords = harness.notificationRepository.docs.filter(
+    (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ORDER_PLACED
+  );
+  assert.equal(customerRecords.length, 1, 'the customer "Order placed" notification is recorded');
+  assert.equal(customerRecords[0].status, NOTIFICATION_STATUSES.SENT);
+
+  const inAppAdminRecords = harness.notificationRepository.docs.filter(
+    (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED
+  );
+  assert.equal(inAppAdminRecords.length, 1, 'the in-app "New order" admin notification is recorded');
+  assert.equal(inAppAdminRecords[0].status, NOTIFICATION_STATUSES.SENT);
+  assert.equal(
+    String(inAppAdminRecords[0].entityRef),
+    order.id,
+    'the in-app admin notification correlates with the placed order'
+  );
 }));
 
 test('guest checkout without an email still sends the admin new-order email', withHarness(async (baseUrl, harness) => {
@@ -159,10 +176,19 @@ test('guest checkout without an email still sends the admin new-order email', wi
   const adminRecords = docs.filter(
     (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL
   );
-  assert.equal(adminRecords.length, 1);
-  assert.equal(adminRecords[0].status, NOTIFICATION_STATUSES.SENT);
-  assert.equal(adminRecords[0].recipientEmail, ADMIN_EMAIL);
-  assert.ok(String(adminRecords[0].recipient).length > 0, 'recipient is the guest user');
+  assert.equal(
+    adminRecords.length,
+    0,
+    'the guest admin email is delivered but never persisted as an in-app notification'
+  );
+  const inAppAdminRecords = docs.filter(
+    (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED
+  );
+  assert.equal(
+    inAppAdminRecords.length,
+    1,
+    'the guest order still records the in-app "New order" notification'
+  );
 }));
 
 test('a checkout retry (same idempotency key) does not send a duplicate admin email', withHarness(async (baseUrl, harness) => {
@@ -181,7 +207,15 @@ test('a checkout retry (same idempotency key) does not send a duplicate admin em
     harness.notificationRepository.docs.filter(
       (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL
     ).length,
-    1
+    0,
+    'a retry never creates an ADMIN_ORDER_PLACED_EMAIL record'
+  );
+  assert.equal(
+    harness.notificationRepository.docs.filter(
+      (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED
+    ).length,
+    1,
+    'the retry does not duplicate the in-app admin notification'
   );
 }));
 
@@ -202,11 +236,18 @@ test('email failure never fails checkout: the order is created and the notificat
   assert.equal(customerRecord.status, NOTIFICATION_STATUSES.FAILED);
   assert.equal(customerRecord.lastError.code, 'SMTP_CONNECTION_FAILED');
 
-  const adminRecord = docs.find(
+  const adminEmailRecords = docs.filter(
     (d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL
   );
-  assert.ok(adminRecord, 'admin email notification record exists');
-  assert.equal(adminRecord.status, NOTIFICATION_STATUSES.SENT);
+  assert.equal(
+    adminEmailRecords.length,
+    0,
+    'the admin email still goes out but no ADMIN_ORDER_PLACED_EMAIL record is created'
+  );
+  assert.ok(
+    docs.some((d) => d.eventType === NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED),
+    'the in-app admin "New order" notification is still recorded'
+  );
 
   assert.equal(
     harness.emailService.calls.sends.filter((e) => e.to === ADMIN_EMAIL).length,

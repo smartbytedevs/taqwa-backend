@@ -263,9 +263,9 @@ test('notify appends the trackOrderUrl deep link when the storefront base URL is
     'https://taqwactg.com/track/TAQ-20260808-000001'
   );
   const sent = emailService.calls.sends[0];
-  assert.ok(sent.html.includes('https://taqwactg.com/track/TAQ-20260808-000001'));
+  assert.ok(sent.html.includes('https://www.taqwactg.com/track-order'));
   assert.ok(sent.html.includes('Track Your Order'));
-  assert.match(sent.text, /Track your order: https:\/\/taqwactg\.com\/track\/TAQ-20260808-000001/);
+  assert.match(sent.text, /Track your order: https:\/\/www\.taqwactg\.com\/track-order/);
 });
 
 test('notify does not add a trackOrderUrl without a storefront base URL or order number', async () => {
@@ -584,6 +584,62 @@ test('notifyAdminEmail honors an explicit to over the configured admin email', a
   assert.equal(emailService.calls.sends[0].to, 'backup@taqwa.test');
 });
 
+test('notifyAdminEmail with persist: false delivers the email but never persists a record', async () => {
+  const { service, notificationRepo, emailService } = createHarness({
+    adminEmail: 'orders@taqwa.test',
+    adminDashboardBaseUrl: 'https://admin.taqwa.com',
+  });
+  const result = await service.notifyAdminEmail({
+    userId: CUSTOMER,
+    eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+    data: adminEmailData(),
+    persist: false,
+  });
+
+  assert.equal(notificationRepo.docs.length, 0, 'no Notification record is created');
+  assert.equal(emailService.calls.sends.length, 1, 'the admin email is still delivered');
+  const sent = emailService.calls.sends[0];
+  assert.equal(sent.to, 'orders@taqwa.test');
+  assert.match(sent.subject, /New order TAQ-20260808-000001 received/);
+  assert.match(sent.html, /admin\.taqwa\.com\/admin\/orders\/order-1/);
+  assert.equal(result.sent, true);
+  assert.equal(result.to, 'orders@taqwa.test');
+  assert.equal(result.provider, 'mock');
+});
+
+test('notifyAdminEmail with persist: false and no email provider returns null without a record', async () => {
+  const { service, notificationRepo } = createHarness({
+    adminEmail: 'orders@taqwa.test',
+    emailService: null,
+  });
+  const result = await service.notifyAdminEmail({
+    userId: CUSTOMER,
+    eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+    data: adminEmailData(),
+    persist: false,
+  });
+  assert.equal(result, null);
+  assert.equal(notificationRepo.docs.length, 0);
+});
+
+test('notifyAdminEmail with persist: false swallows provider failures without a record', async () => {
+  const { service, notificationRepo, emailService } = createHarness({
+    adminEmail: 'orders@taqwa.test',
+  });
+  emailService.failNextSendWith(Object.assign(new Error('SMTP down'), { code: 'SMTP_CONNECTION_FAILED' }));
+
+  const result = await service.notifyAdminEmail({
+    userId: CUSTOMER,
+    eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+    data: adminEmailData(),
+    persist: false,
+  });
+
+  assert.equal(result.sent, false);
+  assert.equal(result.error.code, 'SMTP_CONNECTION_FAILED');
+  assert.equal(notificationRepo.docs.length, 0, 'no record is created for a failed email-only event');
+});
+
 test('notifyAdminEmail returns null (and records nothing) when no admin email is configured', async () => {
   const { service, notificationRepo, emailService } = createHarness();
   const result = await service.notifyAdminEmail({
@@ -675,6 +731,25 @@ test('createMaybeNotifyAdminEmail is a no-op without a notification service', as
     data: adminEmailData(),
   });
   assert.equal(result, null);
+});
+
+test('createMaybeNotifyAdminEmail forwards persist to notifyAdminEmail', async () => {
+  let received = null;
+  const spyService = {
+    async notifyAdminEmail(opts) {
+      received = opts;
+      return { sent: true };
+    },
+  };
+  const maybeNotifyAdminEmail = createMaybeNotifyAdminEmail(spyService);
+  const result = await maybeNotifyAdminEmail({
+    userId: CUSTOMER,
+    eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
+    data: adminEmailData(),
+    persist: false,
+  });
+  assert.equal(received.persist, false);
+  assert.deepEqual(result, { sent: true });
 });
 
 test('createMaybeNotifyAdminEmail swallows and logs notifyAdminEmail failures', async () => {

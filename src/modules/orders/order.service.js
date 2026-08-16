@@ -547,6 +547,9 @@ class OrderService {
         userId: customerId,
         eventType: NOTIFICATION_EVENT_TYPES.ADMIN_ORDER_PLACED_EMAIL,
         data: this.buildAdminEmailOrderNotificationData(outcome.order),
+        // Email-only: the admin NEW ORDER email must still be delivered, but it
+        // is NOT an in-app notification, so no Notification record is created.
+        persist: false,
       });
     }
 

@@ -83,9 +83,9 @@ function createMaybeNotifyAdminEmail(notificationService) {
       return null;
     };
   }
-  return async function maybeNotifyAdminEmail({ userId, to, eventType, data }) {
+  return async function maybeNotifyAdminEmail({ userId, to, eventType, data, persist }) {
     try {
-      return await notificationService.notifyAdminEmail({ userId, to, eventType, data });
+      return await notificationService.notifyAdminEmail({ userId, to, eventType, data, persist });
     } catch (err) {
       console.error('[notifications] failed to notify admin by email', {
         eventType,
@@ -127,7 +127,9 @@ function buildAdminOrderUrl(dashboardBaseUrl, entityRef) {
  *     "new order received" email). Same EMAIL delivery pipeline as `notify`,
  *     but the destination is the configured ADMIN_EMAIL (or an explicit `to`)
  *     and the recipient of the audit record is the user whose action triggered
- *     it (so per-order dedupe matches the other admin channels).
+ *     it (so per-order dedupe matches the other admin channels). Callers pass
+ *     `persist: false` for email-only events (ADMIN_ORDER_PLACED_EMAIL) so the
+ *     message is delivered WITHOUT creating an in-app Notification record.
  *
  * The business operation that triggered a notification is NEVER affected:
  *
@@ -427,8 +429,15 @@ class NotificationService {
    *
    * Best-effort: a missing/empty admin email returns null (nothing recorded);
    * provider failures are recorded as FAILED and never thrown.
+   *
+   * `persist` (default true) controls whether a Notification audit record is
+   * created. The admin NEW ORDER email (ADMIN_ORDER_PLACED_EMAIL) is an
+   * email-only side effect — it must be delivered, but it is NOT an in-app
+   * notification, so OrderService calls it with `persist: false` and no
+   * Notification document is ever persisted for it (it therefore cannot show
+   * up in the admin notification center).
    */
-  async notifyAdminEmail({ userId, eventType, to = null, data = {} }) {
+  async notifyAdminEmail({ userId, eventType, to = null, data = {}, persist = true }) {
     if (!this.enabled) {
       return null;
     }
@@ -446,7 +455,10 @@ class NotificationService {
     }
 
     const entityRef = data.entityRef ? String(data.entityRef) : null;
-    if (entityRef && this.dedupeWindowMs > 0) {
+    // Only persisted admin emails participate in the within-window dedupe
+    // guard — an email-only event has no audit row to dedupe against (the
+    // business services' own idempotency short-circuits cover that).
+    if (persist && entityRef && this.dedupeWindowMs > 0) {
       const since = new Date(this.now() - this.dedupeWindowMs);
       const existing = await this.notificationRepository.findRecentDuplicate(
         userId,
@@ -476,6 +488,69 @@ class NotificationService {
         `Template render failed for ${eventType}: ${err.message || String(err)}`,
         err
       );
+    }
+
+    // Email-only admin events (ADMIN_ORDER_PLACED_EMAIL): deliver the email but
+    // persist NO Notification audit record, so the event never appears in the
+    // in-app admin notification center. Delivery stays best-effort and never
+    // throws.
+    if (!persist) {
+      if (!this.emailService || typeof this.emailService.sendEmail !== 'function') {
+        console.warn('[notifications] admin email skipped (email-only, no audit record)', {
+          eventType,
+          channel: NOTIFICATION_CHANNELS.EMAIL,
+          recipientType: 'admin',
+          recipientDomain: recipientDomain(recipientEmail),
+          provider: null,
+          reason: 'No email provider configured',
+        });
+        return null;
+      }
+      const startedAt = Date.now();
+      try {
+        const result = await this.emailService.sendEmail({
+          to: recipientEmail,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+        });
+        console.info('[notifications] admin email delivered (email-only, no audit record)', {
+          eventType,
+          channel: NOTIFICATION_CHANNELS.EMAIL,
+          recipientType: 'admin',
+          recipientDomain: recipientDomain(recipientEmail),
+          provider: (result && result.provider) || this.emailService.provider || null,
+          messageId: (result && result.messageId) || null,
+          durationMs: Date.now() - startedAt,
+        });
+        return {
+          sent: true,
+          to: recipientEmail,
+          provider: (result && result.provider) || this.emailService.provider || null,
+          providerRef: (result && result.messageId) || null,
+        };
+      } catch (err) {
+        console.error('[notifications] admin email delivery failed (email-only, no audit record)', {
+          eventType,
+          channel: NOTIFICATION_CHANNELS.EMAIL,
+          recipientType: 'admin',
+          recipientDomain: recipientDomain(recipientEmail),
+          provider: this.emailService.provider || null,
+          error: {
+            code: (err && err.code) || 'EMAIL_SEND_FAILED',
+            message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
+          },
+          durationMs: Date.now() - startedAt,
+        });
+        return {
+          sent: false,
+          to: recipientEmail,
+          error: {
+            code: (err && err.code) || 'EMAIL_SEND_FAILED',
+            message: String((err && err.message) || err).slice(0, ERROR_MESSAGE_MAX),
+          },
+        };
+      }
     }
 
     const now = new Date();

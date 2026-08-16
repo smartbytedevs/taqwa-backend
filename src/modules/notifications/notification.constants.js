@@ -80,7 +80,11 @@ const NOTIFICATION_EVENT_TYPES = Object.freeze({
   ADMIN_ORDER_PLACED: 'ADMIN_ORDER_PLACED',
   ADMIN_REVIEW_SUBMITTED: 'ADMIN_REVIEW_SUBMITTED',
   // Admin NEW ORDER email (EMAIL channel): a separate HTML email to the
-  // configured admin address for every successfully placed order.
+  // configured admin address for every successfully placed order. It is an
+  // EMAIL-ONLY side effect — NotificationService.notifyAdminEmail is called
+  // with `persist: false`, so NO Notification record is ever created for it
+  // and it never appears in the in-app admin notification center. The value
+  // is retained as the template key / event identifier for the email itself.
   ADMIN_ORDER_PLACED_EMAIL: 'ADMIN_ORDER_PLACED_EMAIL',
 });
 
