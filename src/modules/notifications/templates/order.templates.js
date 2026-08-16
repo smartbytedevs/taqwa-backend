@@ -228,7 +228,7 @@ function orderConfirmedText(data) {
     lines.push('', 'Order notes:', order.notes);
   }
   if (data.trackOrderUrl) {
-    lines.push('', `Track your order: ${data.trackOrderUrl}`);
+    lines.push('', `Track your order: ${"https://www.taqwactg.com/track-order"}`);
   }
   lines.push('', 'Our team will confirm your order shortly.');
   return lines.join('\n');
